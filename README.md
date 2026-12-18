@@ -1,6 +1,6 @@
 # Xiaomi Pad 6 Pro (`liuqin`) Linux 6.6.144 Kernel
 
-Linux **6.6.144** kernel source, out-of-tree modules, and `s215` ramdisk configuration for **Xiaomi Pad 6 Pro (`liuqin` / SM8475 `cape`)**, forked from and built upon [QPRS-6/android_kernel_xiaomi_liuqin-6.6](https://github.com/QPRS-6/android_kernel_xiaomi_liuqin-6.6) (originally based on [tgiraud2007/android_kernel_xiaomi_sm8450-6.6](https://github.com/tgiraud2007/android_kernel_xiaomi_sm8450-6.6)).
+Linux **6.6.144** kernel source, out-of-tree modules, and `v1` ramdisk configuration for **Xiaomi Pad 6 Pro (`liuqin` / SM8475 `cape`)**, forked from and built upon [QPRS-6/android_kernel_xiaomi_liuqin-6.6](https://github.com/QPRS-6/android_kernel_xiaomi_liuqin-6.6) (originally based on [tgiraud2007/android_kernel_xiaomi_sm8450-6.6](https://github.com/tgiraud2007/android_kernel_xiaomi_sm8450-6.6)).
 
 > 预编译正式版 `boot.img` 请直接前往本仓库 [Releases](https://github.com/qasg/android_kernel_xiaomi_liuqin-6.6/releases) 页面下载。
 
@@ -10,13 +10,13 @@ Linux **6.6.144** kernel source, out-of-tree modules, and `s215` ramdisk configu
 
 | 分支 / Branch | 说明 / Description |
 | --- | --- |
-| **`liuqin-6.6-susfs`** *(默认 / Default)* | 集成 **SukiSU-Nova** + **SUSFS v2.4.0** + **KPM 0.14.0**，包含全部驱动修复、树外自定义模块源码与 `s215` ramdisk 配置 |
-| **`liuqin-6.6-noksu`** | 纯无 Root 基线（不含 KernelSU / SUSFS Hook），包含全部驱动修复、树外自定义模块源码与 `s215` ramdisk 配置 |
+| **`liuqin-6.6-susfs`** *(默认 / Default)* | 集成 **SukiSU-Nova** + **SUSFS v2.4.0** + **KPM 0.14.0**，包含全部驱动修复、树外自定义模块源码与 `v1` ramdisk 配置 |
+| **`liuqin-6.6-noksu`** | 纯无 Root 基线（不含 KernelSU / SUSFS Hook），包含全部驱动修复、树外自定义模块源码与 `v1` ramdisk 配置 |
 | `liuqin-6.6` | 上游 `QPRS-6/android_kernel_xiaomi_liuqin-6.6` 原始分支 |
 
 ---
 
-## 核心特性与修复亮点（截至 `s215`）
+## 核心特性与修复亮点（`v1`）
 
 - **SukiSU-Nova + SUSFS `v2.4.0` + KPM `0.14.0`**（`liuqin-6.6-susfs` 分支）：11 项 `CONFIG_KSU_SUSFS*` 全开，零 KMI 破坏，兼容 `liuqin-6.6-noksu` 同批编译的 `.ko` 模块。
 - **双屏触控与手写笔稳定**（`custom-oot/nt36532-mod/`）：
@@ -31,11 +31,11 @@ Linux **6.6.144** kernel source, out-of-tree modules, and `s215` ramdisk configu
 - **USB / MTP / RNDIS & 蓝牙音频修复**：
   - 修复 `dwc3-msm-core` OTG/Type-C 耳机切换与 `soft-LPM`、`usb_f_rndis` USB 网络共享；
   - 修复 `btfm_slim` 蓝牙 A2DP 播放无声，支持 LHDC V5 192kHz；
-  - `s215` 由原生 `init` (`u:r:init:s0`) 在 `on early-fs` 前置挂载 `configfs` / `functionfs`（`mtp`/`ptp`/`adb`），彻底解决 SUSFS `mnt_id` 隐藏导致的 MTP 失效。
+  - 由原生 `init` (`u:r:init:s0`) 在 `on early-fs` 前置挂载 `configfs` / `functionfs`（`mtp`/`ptp`/`adb`），彻底解决 SUSFS `mnt_id` 隐藏导致的 MTP 失效。
 - **功耗、温控与全局流畅度优化**：
   - `qti_battery_charger` 分级读缓存 + `rc=514` 负缓存，大幅降低亮屏 `PMIC-GLINK` 中断与静置 CPU 占用；
   - 完整 59 路 `thermal_zone` / 18 路 ThermalHAL 温控；
-  - `s215` 静置唤醒与连续打断流畅度优化（核心 UI/动画/合成线程亲和性、WALT / uclamp / GPU / VM 参数调优、热路径日志静默）。
+  - 静置唤醒与连续打断流畅度优化（核心 UI/动画/合成线程亲和性、WALT / uclamp / GPU / VM 参数调优、热路径日志静默）。
 - **零数据直开 & DSU 完整支持**：
   - 真实 `/mnt/vendor/persist`、`/dev/ufs-bsg`、前置 VINTF 幽灵 HAL 剔除、清数据首次开机与 DSU 阶段二完整适配（`liuqin-ramdisk/tools/liuqin-dsu-fixlp.c`）。
 
@@ -53,7 +53,7 @@ Linux **6.6.144** kernel source, out-of-tree modules, and `s215` ramdisk configu
 │   ├── oplus-tidal-mod/                           # 潮汐引擎 / game_opt 桥接模块
 │   ├── zram-hybrid-mod/                           # HybridSwap zram 驱动
 │   └── ovnet-mod/                                 # Oplus 通讯共享虚拟网卡驱动
-├── liuqin-ramdisk/                                # s215 ramdisk 脚本、init rc、SELinux 规则与 DSU 工具源码
+├── liuqin-ramdisk/                                # v1 ramdisk 脚本、init rc、SELinux 规则与 DSU 工具源码
 │   ├── init
 │   ├── cam_sepolicy.rule
 │   ├── modules.order.{early,late,wifi}
@@ -68,16 +68,16 @@ Linux **6.6.144** kernel source, out-of-tree modules, and `s215` ramdisk configu
 
 ## 刷入说明 / Flashing Prebuilt `boot.img`
 
-从 [Releases](https://github.com/qasg/android_kernel_xiaomi_liuqin-6.6/releases) 下载最新 `boot-liuqin-stable-s215-nolog.img` 及 `SHA256SUMS.txt`：
+从 [Releases](https://github.com/qasg/android_kernel_xiaomi_liuqin-6.6/releases) 下载最新 `boot-liuqin-6.6-v1.img` 及 `SHA256SUMS.txt`：
 
 1. **校验 SHA-256**，确认镜像完整无损。
 2. **先备份当前 `boot` 分区**，建议先临时引导测试后再刷入：
    ```bash
    # 临时测试启动（不写入分区，重启即恢复）
-   fastboot boot boot-liuqin-stable-s215-nolog.img
+   fastboot boot boot-liuqin-6.6-v1.img
 
    # 确认正常后正式刷入当前槽位（例如 boot_a）
-   fastboot flash boot_a boot-liuqin-stable-s215-nolog.img
+   fastboot flash boot_a boot-liuqin-6.6-v1.img
    fastboot reboot
    ```
 3. **注意事项**：
