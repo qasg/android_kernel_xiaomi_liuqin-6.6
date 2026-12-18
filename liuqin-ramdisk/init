@@ -114,7 +114,7 @@ fi
 for entry in /sys/class/block/sd*/uevent; do
     dev=$($b sed -n 's/^DEVNAME=//p' "$entry")
     case "$dev" in sdb|sdc|sde) continue ;; esac
-    if [ "$dev" = "$rescue_dev" ] || [ "$dev" = "$rescue_disk" ] || $b grep -qxE "PARTNAME=(userdata|misc|metadata|persist)" "$entry"; then
+    if [ "$dev" = "$rescue_dev" ] || [ "$dev" = "$rescue_disk" ] || $b grep -qxE "PARTNAME=(userdata|misc|metadata|persist|frp)" "$entry"; then
         continue
     fi
     maj=$($b sed -n 's/^MAJOR=//p' "$entry")
