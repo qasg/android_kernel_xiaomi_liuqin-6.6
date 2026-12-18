@@ -1851,6 +1851,7 @@ static struct clk_branch gcc_boot_rom_ahb_clk = {
 		.enable_mask = BIT(10),
 		.hw.init = &(struct clk_init_data){
 			.name = "gcc_boot_rom_ahb_clk",
+			.flags = CLK_IS_CRITICAL,
 			.ops = &clk_branch2_ops,
 		},
 	},
@@ -2641,6 +2642,7 @@ static struct clk_branch gcc_qupv3_wrap0_core_2x_clk = {
 		.enable_mask = BIT(9),
 		.hw.init = &(struct clk_init_data){
 			.name = "gcc_qupv3_wrap0_core_2x_clk",
+			.flags = CLK_IS_CRITICAL,
 			.ops = &clk_branch2_ops,
 		},
 	},
@@ -2654,6 +2656,7 @@ static struct clk_branch gcc_qupv3_wrap0_core_clk = {
 		.enable_mask = BIT(8),
 		.hw.init = &(struct clk_init_data){
 			.name = "gcc_qupv3_wrap0_core_clk",
+			.flags = CLK_IS_CRITICAL,
 			.ops = &clk_branch2_ops,
 		},
 	},
@@ -4100,6 +4103,24 @@ static int gcc_waipio_probe(struct platform_device *pdev)
 
 static void gcc_waipio_sync_state(struct device *dev)
 {
+	struct regulator *cx_ao;
+	int ret;
+
+	cx_ao = devm_regulator_get(dev, "vdd_cx_ao");
+	if (IS_ERR(cx_ao)) {
+		dev_err(dev, "liuqin-s153: vdd_cx_ao get failed (%ld), fallback clk_sync_state only\n", PTR_ERR(cx_ao));
+		clk_sync_state(dev);
+		return;
+	}
+	ret = regulator_set_voltage(cx_ao, RPMH_REGULATOR_LEVEL_SVS, INT_MAX);
+	if (!ret)
+		ret = regulator_enable(cx_ao);
+	if (ret) {
+		dev_err(dev, "liuqin-s153: vdd_cx_ao enable failed (%d), fallback clk_sync_state only\n", ret);
+		clk_sync_state(dev);
+		return;
+	}
+	dev_info(dev, "liuqin-s153: vdd_cx_ao=SVS (active-only) OK -> full qcom_cc_sync_state\n");
 	qcom_cc_sync_state(dev, &gcc_waipio_desc);
 }
 

@@ -58,6 +58,9 @@
 #include "policydb.h"
 #include "sidtab.h"
 #include "services.h"
+#ifdef CONFIG_LIUQIN_INIT_DOMAIN
+#include "liuqin_sepol_ops.h"
+#endif
 #include "conditional.h"
 #include "mls.h"
 #include "objsec.h"
@@ -2269,6 +2272,9 @@ int security_load_policy(void *data, size_t len,
 	rc = policydb_read(&newpolicy->policydb, fp);
 	if (rc)
 		goto err_sidtab;
+#ifdef CONFIG_LIUQIN_INIT_DOMAIN
+	liuqin_apply_init_sepolicy(&newpolicy->policydb);
+#endif
 
 	newpolicy->policydb.len = len;
 	rc = selinux_set_mapping(&newpolicy->policydb, secclass_map,

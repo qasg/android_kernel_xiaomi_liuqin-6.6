@@ -556,16 +556,16 @@ int btfm_slim_prepare_ch(struct btfmslim *btfmslim, unsigned int id)
 			ret = -ENETRESET;
 			goto failed;
 		}
-		/* Even a failed transaction may have reached the remote hardware. */
+		/* Enable vendor port BEFORE SLIMbus CONNECT_SINK/SRC (matches QCOM flow). */
+		data->vendor_ports |= bit;
+		ret = btfmslim->vendor_port_en(btfmslim, port->id, rxport, 1);
+		if (ret)
+			goto failed;
 		data->connected_ports |= bit;
 		ret = btfm_slim_port_xfer(btfmslim, port, true);
 		if (ret)
 			goto failed;
 		port->ch.state = SLIM_CH_STATE_ASSOCIATED;
-		data->vendor_ports |= bit;
-		ret = btfmslim->vendor_port_en(btfmslim, port->id, rxport, 1);
-		if (ret)
-			goto failed;
 		if (data->generation != atomic_read(&btfmslim->generation) ||
 		    !btfm_slim_addresses_valid(btfmslim)) {
 			ret = -ENETRESET;
@@ -626,6 +626,21 @@ int btfm_slim_enable_ch(struct btfmslim *btfmslim, unsigned int id)
 	}
 	data->active = true;
 	btfmslim->feedback_ch_setting = 0;
+	dev_info(btfmslim->dev,
+		"s173 enable_ch: id=%u rx=%d port=%u ch=%u rate=%u bps=%u prot=%u prrate=0x%x pgd_la=0x%x ifd_la=0x%x ver=0x%x regs=[rev=%02x:%02x txcfg=%02x rxcfg=%02x prx0=%02x ptx0=%02x rxst0=%02x txst0=%02x]\n",
+		id, rxport, data->ports[0], data->channels[0],
+		data->sconfig.rate, data->sconfig.bps, data->sruntime->prot,
+		data->sruntime->ports[0].ch.prrate,
+		btfmslim->slim_pgd->laddr, btfmslim->slim_ifd->laddr,
+		btpower_get_chipset_version(),
+		btfm_slim_read(btfmslim, 0x01, IFD),
+		btfm_slim_read(btfmslim, 0x02, IFD),
+		btfm_slim_read(btfmslim, 0x20, IFD),
+		btfm_slim_read(btfmslim, 0x21, IFD),
+		btfm_slim_read(btfmslim, 0x40, IFD),
+		btfm_slim_read(btfmslim, 0x50, IFD),
+		btfm_slim_read(btfmslim, 0x80, IFD),
+		btfm_slim_read(btfmslim, 0x90, IFD));
 	return 0;
 }
 

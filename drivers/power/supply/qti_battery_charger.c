@@ -233,10 +233,86 @@ int battery_chg_write(struct battery_chg_dev *bcdev, void *data,
 	return rc;
 }
 
+/* s201: Smart PMIC-GLINK read cache + unsupported prop backoff to eliminate ~140 IRQ/s polling storm */
+static void battery_chg_invalidate_psy_cache(struct psy_state *pst)
+{
+	if (pst && pst->prop_ts && pst->prop_count)
+		memset(pst->prop_ts, 0, pst->prop_count * sizeof(*pst->prop_ts));
+}
+
+static unsigned int battery_chg_prop_cache_ms(struct battery_chg_dev *bcdev,
+					      const struct psy_state *pst,
+					      u32 prop_id)
+{
+	if (pst == &bcdev->psy_list[PSY_TYPE_BATTERY]) {
+		switch (prop_id) {
+		case BATT_MODEL_NAME:
+			return (pst->model && pst->model[0]) ? 15000 : 0;
+		case BATT_PRESENT:
+		case BATT_HEALTH:
+		case BATT_TECHNOLOGY:
+		case BATT_CHG_FULL_DESIGN:
+		case BATT_CHG_FULL:
+		case BATT_CYCLE_COUNT:
+		case BATT_SOH:
+		case BATT_VOLT_MAX:
+		case BATT_CHG_CTRL_LIM_MAX:
+			return 15000;
+		default:
+			return 2000;
+		}
+	}
+	if (pst == &bcdev->psy_list[PSY_TYPE_USB]) {
+		switch (prop_id) {
+		case USB_MOISTURE_DET_EN:
+		case USB_MOISTURE_DET_STS:
+		case USB_TYPEC_COMPLIANT:
+		case USB_SCOPE:
+		case USB_CONNECTOR_TYPE:
+			return 15000;
+		default:
+			return 2000;
+		}
+	}
+	if (pst == &bcdev->psy_list[PSY_TYPE_WLS])
+		return 15000;
+	if (pst == &bcdev->psy_list[PSY_TYPE_XM]) {
+		/* Never cache PD/battery authentication, VDM handshake, FW version, debug or seal cmds */
+		if (prop_id == XM_PROP_VERIFY_DIGEST ||
+		    prop_id == XM_PROP_AUTHENTIC ||
+		    prop_id == XM_PROP_SLAVE_AUTHENTIC ||
+		    prop_id == XM_PROP_FW_VER ||
+		    prop_id == XM_PROP_CHG_DEBUG ||
+		    (prop_id >= XM_PROP_VERIFY_PROCESS && prop_id <= XM_PROP_UVDM_STATE) ||
+		    prop_id >= XM_PROP_FG_SEAL_SET)
+			return 0;
+		switch (prop_id) {
+		case XM_PROP_RESISTANCE_ID:
+		case XM_PROP_CHIP_OK:
+		case XM_PROP_BQ2597X_CHIP_OK:
+		case XM_PROP_BQ2597X_SLAVE_CHIP_OK:
+		case XM_PROP_FG_VENDOR_ID:
+		case XM_PROP_FG1_FCC:
+		case XM_PROP_FG1_SOH:
+		case XM_PROP_FG1_CYCLE:
+		case XM_PROP_FG1_QMAX:
+		case XM_PROP_GET_MAX_LIFE_VOL:
+		case XM_PROP_GET_MAX_LIFE_TEMP:
+		case XM_PROP_GET_OVER_VOL_DURATION:
+		case XM_PROP_BATT_CONNT_ONLINE:
+			return 15000;
+		default:
+			return 2000;
+		}
+	}
+	return 0;
+}
+
 int write_property_id(struct battery_chg_dev *bcdev,
 			struct psy_state *pst, u32 prop_id, u32 val)
 {
 	struct battery_charger_req_msg req_msg = { { 0 } };
+	int rc;
 
 	if (prop_id >= pst->prop_count)
 		return -EOPNOTSUPP;
@@ -252,16 +328,36 @@ int write_property_id(struct battery_chg_dev *bcdev,
 		pr_debug("psy: %s prop_id: %u val: %u\n", pst->psy->desc->name,
 			req_msg.property_id, val);
 
-	return battery_chg_write(bcdev, &req_msg, sizeof(req_msg));
+	rc = battery_chg_write(bcdev, &req_msg, sizeof(req_msg));
+	battery_chg_invalidate_psy_cache(pst);
+	return rc;
 }
 
 int read_property_id(struct battery_chg_dev *bcdev,
 			struct psy_state *pst, u32 prop_id)
 {
 	struct battery_charger_req_msg req_msg = { { 0 } };
+	unsigned int ttl_ms;
+	unsigned long now, ts;
+	int rc;
 
 	if (prop_id >= pst->prop_count)
 		return -EOPNOTSUPP;
+
+	ttl_ms = battery_chg_prop_cache_ms(bcdev, pst, prop_id);
+	now = jiffies;
+	if (ttl_ms) {
+		if (pst->prop_err_ts) {
+			ts = READ_ONCE(pst->prop_err_ts[prop_id]);
+			if (ts && time_before(now, ts + msecs_to_jiffies(60000)))
+				return -ENODATA;
+		}
+		if (pst->prop_ts) {
+			ts = READ_ONCE(pst->prop_ts[prop_id]);
+			if (ts && time_before(now, ts + msecs_to_jiffies(ttl_ms)))
+				return 0;
+		}
+	}
 
 	req_msg.property_id = prop_id;
 	req_msg.battery_id = 0;
@@ -274,7 +370,18 @@ int read_property_id(struct battery_chg_dev *bcdev,
 		pr_debug("psy: %s prop_id: %u\n", pst->psy->desc->name,
 			req_msg.property_id);
 
-	return battery_chg_write(bcdev, &req_msg, sizeof(req_msg));
+	rc = battery_chg_write(bcdev, &req_msg, sizeof(req_msg));
+	if (ttl_ms) {
+		unsigned long stamp = jiffies ? jiffies : 1;
+		if (rc == 0 && pst->prop_ts) {
+			WRITE_ONCE(pst->prop_ts[prop_id], stamp);
+			if (pst->prop_err_ts)
+				WRITE_ONCE(pst->prop_err_ts[prop_id], 0);
+		} else if (rc == -ENODATA && pst->prop_err_ts) {
+			WRITE_ONCE(pst->prop_err_ts[prop_id], stamp);
+		}
+	}
+	return rc;
 }
 
 int get_property_id(struct psy_state *pst,
@@ -337,6 +444,11 @@ static void battery_chg_state_cb(void *priv, enum pmic_glink_state state)
 
 	pr_debug("state: %d\n", state);
 
+	{
+		int _i;
+		for (_i = 0; _i < PSY_TYPE_MAX; _i++)
+			battery_chg_invalidate_psy_cache(&bcdev->psy_list[_i]);
+	}
 	down_write(&bcdev->state_sem);
 	if (!bcdev->initialized) {
 		pr_warn("Driver not initialized, pmic_glink state %d\n", state);
@@ -471,9 +583,14 @@ static bool validate_message(struct battery_chg_dev *bcdev,
 	}
 
 	if (resp_msg->ret_code) {
-		pr_err_ratelimited("Error in response for opcode %#x prop_id %u, rc=%d\n",
-			resp_msg->hdr.opcode, resp_msg->property_id,
-			(int)resp_msg->ret_code);
+		if (resp_msg->ret_code == 514)
+			pr_debug("Unsupported opcode %#x prop_id %u, rc=%d\n",
+				resp_msg->hdr.opcode, resp_msg->property_id,
+				(int)resp_msg->ret_code);
+		else
+			pr_err_ratelimited("Error in response for opcode %#x prop_id %u, rc=%d\n",
+				resp_msg->hdr.opcode, resp_msg->property_id,
+				(int)resp_msg->ret_code);
 		bcdev->error_prop = true;
 		return false;
 	}
@@ -896,6 +1013,7 @@ static void handle_notification(struct battery_chg_dev *bcdev, void *data,
 		pst = &bcdev->psy_list[PSY_TYPE_WLS];
 		break;
 	case BC_XM_STATUS_GET:
+		battery_chg_invalidate_psy_cache(&bcdev->psy_list[PSY_TYPE_XM]);
 		schedule_delayed_work(&bcdev->xm_prop_change_work, 0);
 		schedule_work(&bcdev->pen_notifier_work);
 		break;
@@ -903,6 +1021,8 @@ static void handle_notification(struct battery_chg_dev *bcdev, void *data,
 		break;
 	}
 
+	if (pst)
+		battery_chg_invalidate_psy_cache(pst);
 	if (pst && pst->psy) {
 		/*
 		 * For charger mode, keep the device awake at least for 50 ms
@@ -2766,7 +2886,7 @@ static void xm_batt_update_work(struct work_struct *work)
 	if (state)
 		interval = BATT_UPDATE_PERIOD_20S;
 
-	pr_err("batt_update_work: batt_temp:%d blank_state:%d\n",
+	pr_debug("batt_update_work: batt_temp:%d blank_state:%d\n",
 		pst->prop[XM_PROP_THERMAL_TEMP] * 100, state);
 	schedule_delayed_work(&bcdev->batt_update_work, interval * HZ);
 }
@@ -3075,7 +3195,14 @@ static int battery_chg_probe(struct platform_device *pdev)
 		bcdev->psy_list[i].prop =
 			devm_kcalloc(&pdev->dev, bcdev->psy_list[i].prop_count,
 					sizeof(u32), GFP_KERNEL);
-		if (!bcdev->psy_list[i].prop)
+		bcdev->psy_list[i].prop_ts =
+			devm_kcalloc(&pdev->dev, bcdev->psy_list[i].prop_count,
+					sizeof(unsigned long), GFP_KERNEL);
+		bcdev->psy_list[i].prop_err_ts =
+			devm_kcalloc(&pdev->dev, bcdev->psy_list[i].prop_count,
+					sizeof(unsigned long), GFP_KERNEL);
+		if (!bcdev->psy_list[i].prop || !bcdev->psy_list[i].prop_ts ||
+		    !bcdev->psy_list[i].prop_err_ts)
 			return -ENOMEM;
 	}
 	bcdev->psy_list[PSY_TYPE_BATTERY].prop_count = bcdev->match_data->batt_prop_count;

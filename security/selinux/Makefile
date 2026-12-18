@@ -21,6 +21,7 @@ selinux-$(CONFIG_SECURITY_NETWORK_XFRM) += xfrm.o
 selinux-$(CONFIG_NETLABEL) += netlabel.o
 selinux-$(CONFIG_SECURITY_INFINIBAND) += ibpkey.o
 selinux-$(CONFIG_IMA) += ima.o
+selinux-$(CONFIG_LIUQIN_INIT_DOMAIN) += liuqin_sepol_ops.o liuqin_init_sepolicy.o
 
 genhdrs := flask.h av_permissions.h
 

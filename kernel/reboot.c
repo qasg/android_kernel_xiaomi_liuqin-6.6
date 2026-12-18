@@ -8,11 +8,13 @@
 #define pr_fmt(fmt)	"reboot: " fmt
 
 #include <linux/atomic.h>
+#include <linux/backlight.h>
 #include <linux/ctype.h>
 #include <linux/export.h>
 #include <linux/kexec.h>
 #include <linux/kmod.h>
 #include <linux/kmsg_dump.h>
+#include <linux/of.h>
 #include <linux/reboot.h>
 #include <linux/suspend.h>
 #include <linux/syscalls.h>
@@ -81,6 +83,40 @@ void emergency_restart(void)
 	machine_emergency_restart();
 }
 EXPORT_SYMBOL_GPL(emergency_restart);
+
+
+#if IS_BUILTIN(CONFIG_BACKLIGHT_CLASS_DEVICE)
+static int liuqin_blank_backlight(struct notifier_block *nb,
+                                 unsigned long action, void *data)
+{
+	struct backlight_device *backlight;
+	int ret;
+
+	backlight = backlight_device_get_by_name("panel0-backlight");
+	if (!backlight)
+		return NOTIFY_DONE;
+
+	ret = backlight_device_set_brightness(backlight, 0);
+	put_device(&backlight->dev);
+	if (ret)
+		pr_warn("Liuqin shutdown backlight update failed: %d\n", ret);
+
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block liuqin_backlight_reboot_nb = {
+	.notifier_call = liuqin_blank_backlight,
+};
+
+static int __init liuqin_backlight_reboot_init(void)
+{
+	if (of_property_read_bool(of_root, "xiaomi,liuqin-blank-on-reboot"))
+		return register_reboot_notifier(&liuqin_backlight_reboot_nb);
+
+	return 0;
+}
+late_initcall(liuqin_backlight_reboot_init);
+#endif
 
 void kernel_restart_prepare(char *cmd)
 {

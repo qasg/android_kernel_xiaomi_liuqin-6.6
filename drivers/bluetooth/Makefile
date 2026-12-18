@@ -38,7 +38,7 @@ obj-$(CONFIG_BT_HCIRSI)		+= btrsi.o
 obj-$(CONFIG_MSM_BT_POWER)     += btpower.o
 
 obj-$(CONFIG_BTFM_SLIM) += bt_fm_slim.o
-bt_fm_slim-objs := btfm_slim.o btfm_slim_codec.o btfm_slim_slave.o
+bt_fm_slim-objs := btfm_slim.o btfm_slim_codec.o btfm_slim_slave.o btfm_slim_wcn3990.o
 
 btmrvl-y			:= btmrvl_main.o
 btmrvl-$(CONFIG_DEBUG_FS)	+= btmrvl_debugfs.o

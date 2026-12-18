@@ -572,6 +572,8 @@ struct psy_state {
 	char			*version;
 	const int		*map;
 	u32			*prop;
+	unsigned long		*prop_ts;
+	unsigned long		*prop_err_ts;
 	u32			prop_count;
 	u32			opcode_get;
 	u32			opcode_set;

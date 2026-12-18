@@ -904,6 +904,7 @@ static struct usb_function_instance *rndis_alloc_inst(void)
 		kfree(opts);
 		return ERR_CAST(net);
 	}
+	gether_set_ifname(opts->net, "rndis%d", sizeof("rndis%d") - 1);
 	INIT_LIST_HEAD(&opts->rndis_os_desc.ext_prop);
 
 	opts->class = rndis_iad_descriptor.bFunctionClass;

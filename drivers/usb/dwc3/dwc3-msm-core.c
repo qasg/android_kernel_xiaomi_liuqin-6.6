@@ -6,6 +6,7 @@
 
 #include <linux/module.h>
 #include <linux/kernel.h>
+#include <linux/reboot.h>
 #include <linux/slab.h>
 #include <linux/platform_device.h>
 #include <linux/dma-mapping.h>
@@ -565,6 +566,20 @@ struct dwc3_msm {
 	struct work_struct	restart_usb_work;
 	bool			in_restart;
 	struct workqueue_struct *dwc3_wq;
+	struct notifier_block reboot_nb;
+	struct delayed_work s131_lpm_work;
+	bool s131_soft_lpm;
+	bool s143_dwc_clks_disabled;
+	bool s143_pwr_irq_disabled;
+	bool s156_gadget_irq_disabled;
+	const struct usb_gadget_ops *orig_gadget_ops;
+	struct usb_gadget_ops s156_gadget_ops;
+	const struct usb_ep_ops *orig_ep0_ops;
+	struct usb_ep_ops s156_ep0_ops;
+	const struct usb_ep_ops *orig_ep_ops;
+	struct usb_ep_ops s156_ep_ops;
+	int (*orig_dwc3_suspend)(struct device *dev);
+	int (*orig_dwc3_resume)(struct device *dev);
 	struct workqueue_struct *sm_usb_wq;
 	struct work_struct	sm_work;
 	unsigned long		inputs;
@@ -5144,6 +5159,9 @@ static enum usb_role dwc3_msm_usb_role_switch_get_role(struct usb_role_switch *s
 	return role;
 }
 
+static void dwc3_msm_s131_enter_soft_lpm(struct work_struct *w);
+static bool dwc3_msm_s131_exit_soft_lpm(struct dwc3_msm *mdwc, bool for_host);
+
 static int dwc3_msm_set_role(struct dwc3_msm *mdwc, enum usb_role role)
 {
 	enum usb_role cur_role;
@@ -5173,18 +5191,28 @@ static int dwc3_msm_set_role(struct dwc3_msm *mdwc, enum usb_role role)
 
 	switch (role) {
 	case USB_ROLE_HOST:
+		cancel_delayed_work(&mdwc->s131_lpm_work);
+		dwc3_msm_s131_exit_soft_lpm(mdwc, true);
 		mdwc->vbus_active = false;
 		mdwc->id_state = DWC3_ID_GROUND;
 		dbg_log_string("refcnt:%d start host mode\n", mdwc->refcnt_dp_usb);
 		mdwc->refcnt_dp_usb++;
 		break;
 
-	case USB_ROLE_DEVICE:
+	case USB_ROLE_DEVICE: {
+		bool was_lpm;
+		cancel_delayed_work(&mdwc->s131_lpm_work);
+		was_lpm = dwc3_msm_s131_exit_soft_lpm(mdwc, false);
 		mdwc->vbus_active = true;
 		mdwc->id_state = DWC3_ID_FLOAT;
-		dbg_log_string("refcnt:%d reset refcnt_dp_usb\n", mdwc->refcnt_dp_usb);
+		dbg_log_string("refcnt:%d reset refcnt_dp_usb (was_lpm=%d)\n", mdwc->refcnt_dp_usb, was_lpm);
 		mdwc->refcnt_dp_usb = 0;
+		if (was_lpm && mdwc->drd_state == DRD_STATE_PERIPHERAL) {
+			mutex_unlock(&mdwc->role_switch_mutex);
+			return 0;
+		}
 		break;
+	}
 
 	case USB_ROLE_NONE:
 		if (mdwc->dp_state != DP_NONE) {
@@ -5195,10 +5223,20 @@ static int dwc3_msm_set_role(struct dwc3_msm *mdwc, enum usb_role role)
 			return 0;
 		}
 
-		mdwc->vbus_active = false;
-		mdwc->id_state = DWC3_ID_FLOAT;
-		mdwc->refcnt_dp_usb = 0;
-		break;
+		{
+			bool was_host = (cur_role == USB_ROLE_HOST || mdwc->in_host_mode || mdwc->drd_state == DRD_STATE_HOST);
+			mdwc->vbus_active = false;
+			mdwc->id_state = DWC3_ID_FLOAT;
+			mdwc->refcnt_dp_usb = 0;
+			if (was_host) {
+				mutex_unlock(&mdwc->role_switch_mutex);
+				dwc3_ext_event_notify(mdwc);
+				return 0;
+			}
+			mod_delayed_work(mdwc->sm_usb_wq, &mdwc->s131_lpm_work, msecs_to_jiffies(2000));
+			mutex_unlock(&mdwc->role_switch_mutex);
+			return 0;
+		}
 	}
 	dbg_log_string("new_role:%s refcnt:%d\n",
 		dwc3_msm_usb_role_string(role), mdwc->refcnt_dp_usb);
@@ -5904,6 +5942,26 @@ static int dwc3_host_prepare(struct device *dev);
 static int dwc3_core_prepare(struct device *dev);
 static void dwc3_core_complete(struct device *dev);
 
+static int dwc3_core_s143_suspend(struct device *dev)
+{
+	struct dwc3 *dwc = dev_get_drvdata(dev);
+	struct dwc3_msm *mdwc = dwc ? dev_get_drvdata(dwc->dev->parent) : NULL;
+
+	if (mdwc && mdwc->s131_soft_lpm)
+		return 0;
+	return (mdwc && mdwc->orig_dwc3_suspend) ? mdwc->orig_dwc3_suspend(dev) : 0;
+}
+
+static int dwc3_core_s143_resume(struct device *dev)
+{
+	struct dwc3 *dwc = dev_get_drvdata(dev);
+	struct dwc3_msm *mdwc = dwc ? dev_get_drvdata(dwc->dev->parent) : NULL;
+
+	if (mdwc && mdwc->s131_soft_lpm)
+		return 0;
+	return (mdwc && mdwc->orig_dwc3_resume) ? mdwc->orig_dwc3_resume(dev) : 0;
+}
+
 static void dwc3_msm_override_pm_ops(struct device *dev, struct dev_pm_ops *pm_ops,
 					bool is_host)
 {
@@ -5915,6 +5973,16 @@ static void dwc3_msm_override_pm_ops(struct device *dev, struct dev_pm_ops *pm_o
 	(*pm_ops) = (*dev->driver->pm);
 	pm_ops->prepare = is_host ? dwc3_host_prepare : dwc3_core_prepare;
 	pm_ops->complete = is_host ? dwc3_host_complete : dwc3_core_complete;
+	if (!is_host) {
+		struct dwc3 *dwc = dev_get_drvdata(dev);
+		struct dwc3_msm *mdwc = dwc ? dev_get_drvdata(dwc->dev->parent) : NULL;
+		if (mdwc) {
+			mdwc->orig_dwc3_suspend = pm_ops->suspend;
+			mdwc->orig_dwc3_resume = pm_ops->resume;
+			pm_ops->suspend = dwc3_core_s143_suspend;
+			pm_ops->resume = dwc3_core_s143_resume;
+		}
+	}
 	dev->driver->pm = pm_ops;
 }
 
@@ -6420,6 +6488,8 @@ static int vbus_regulator_get(struct dwc3_msm *mdwc)
 	return 0;
 }
 
+static int dwc3_msm_reboot(struct notifier_block *nb, unsigned long action, void *data);
+
 static int dwc3_msm_probe(struct platform_device *pdev)
 
 {
@@ -6640,6 +6710,11 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 	mutex_init(&mdwc->suspend_resume_mutex);
 	mutex_init(&mdwc->role_switch_mutex);
 	mdwc->dis_role_switch = false;
+	INIT_DELAYED_WORK(&mdwc->s131_lpm_work, dwc3_msm_s131_enter_soft_lpm);
+	mdwc->s131_soft_lpm = false;
+	mdwc->s143_dwc_clks_disabled = false;
+	mdwc->s143_pwr_irq_disabled = false;
+	mdwc->s156_gadget_irq_disabled = false;
 
 	if (of_property_read_bool(node, "usb-role-switch")) {
 		struct usb_role_switch_desc role_desc = {
@@ -6712,7 +6787,10 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 					    PM_QOS_DEFAULT_VALUE);
 
 	mdwc->force_disconnect = false;
-	dev_err(dev, "liuqin: dwc3 probe ok\n");
+	mdwc->reboot_nb.notifier_call = dwc3_msm_reboot;
+	mdwc->reboot_nb.priority = -10;
+	register_reboot_notifier(&mdwc->reboot_nb);
+	dev_err(dev, "liuqin-s157: dwc3 probe ok (full-LPM + gadget deactivate + no-MMIO dequeue giveback)\n");
 	return 0;
 
 put_dwc3:
@@ -6745,6 +6823,10 @@ static int dwc3_msm_remove(struct platform_device *pdev)
 	struct dwc3_msm	*mdwc = platform_get_drvdata(pdev);
 	struct dwc3 *dwc = platform_get_drvdata(mdwc->dwc3);
 	int i, ret_pm;
+
+	cancel_delayed_work_sync(&mdwc->s131_lpm_work);
+	dwc3_msm_s131_exit_soft_lpm(mdwc, false);
+	unregister_reboot_notifier(&mdwc->reboot_nb);
 
 	if (diag_dload)
 		iounmap(diag_dload);
@@ -6830,14 +6912,439 @@ static int dwc3_msm_remove(struct platform_device *pdev)
 	return 0;
 }
 
-static void dwc3_msm_shutdown(struct platform_device *pdev)
+static struct dwc3_msm *dwc3_s156_ep_to_mdwc(struct usb_ep *ep)
 {
-	struct dwc3_msm	*mdwc = platform_get_drvdata(pdev);
+	struct dwc3_ep *dep = to_dwc3_ep(ep);
+	struct dwc3 *dwc = dep ? dep->dwc : NULL;
+
+	return (dwc && dwc->dev && dwc->dev->parent) ? dev_get_drvdata(dwc->dev->parent) : NULL;
+}
+
+static int dwc3_ep_s156_enable(struct usb_ep *ep, const struct usb_endpoint_descriptor *desc)
+{
+	struct dwc3_msm *mdwc = dwc3_s156_ep_to_mdwc(ep);
+	const struct usb_ep_ops *orig;
+
+	if (!mdwc || READ_ONCE(mdwc->s131_soft_lpm))
+		return -ESHUTDOWN;
+	orig = (ep->ops == &mdwc->s156_ep0_ops) ? mdwc->orig_ep0_ops : mdwc->orig_ep_ops;
+	return orig && orig->enable ? orig->enable(ep, desc) : -EINVAL;
+}
+
+static void dwc3_s157_giveback_no_mmio(struct dwc3_ep *dep, struct dwc3_request *req, int status)
+{
+	struct dwc3 *dwc = dep->dwc;
+
+	if (req->status == DWC3_REQUEST_STATUS_COMPLETED)
+		return;
+	list_del(&req->list);
+	req->remaining = 0;
+	req->needs_extra_trb = false;
+	req->num_trbs = 0;
+	if (req->request.status == -EINPROGRESS)
+		req->request.status = status;
+	if (req->trb) {
+		usb_gadget_unmap_request_by_dev(dwc->sysdev, &req->request, req->direction);
+		req->trb = NULL;
+	}
+	if (dep->number > 1)
+		pm_runtime_put(dwc->dev);
+	req->status = DWC3_REQUEST_STATUS_COMPLETED;
+	spin_unlock(&dwc->lock);
+	usb_gadget_giveback_request(&dep->endpoint, &req->request);
+	spin_lock(&dwc->lock);
+}
+
+static int dwc3_ep_s156_disable(struct usb_ep *ep)
+{
+	struct dwc3_msm *mdwc = dwc3_s156_ep_to_mdwc(ep);
+	const struct usb_ep_ops *orig;
+
+	if (!mdwc || READ_ONCE(mdwc->s131_soft_lpm)) {
+		struct dwc3_ep *dep = to_dwc3_ep(ep);
+		struct dwc3 *dwc = dep ? dep->dwc : NULL;
+		struct dwc3_request *req, *tmp;
+		unsigned long flags;
+		if (dwc) {
+			spin_lock_irqsave(&dwc->lock, flags);
+			list_for_each_entry_safe(req, tmp, &dep->cancelled_list, list)
+				dwc3_s157_giveback_no_mmio(dep, req, -ESHUTDOWN);
+			list_for_each_entry_safe(req, tmp, &dep->started_list, list)
+				dwc3_s157_giveback_no_mmio(dep, req, -ESHUTDOWN);
+			list_for_each_entry_safe(req, tmp, &dep->pending_list, list)
+				dwc3_s157_giveback_no_mmio(dep, req, -ESHUTDOWN);
+			dep->flags &= ~DWC3_EP_WAIT_TRANSFER_COMPLETE;
+			spin_unlock_irqrestore(&dwc->lock, flags);
+		}
+		return 0;
+	}
+	orig = (ep->ops == &mdwc->s156_ep0_ops) ? mdwc->orig_ep0_ops : mdwc->orig_ep_ops;
+	return orig && orig->disable ? orig->disable(ep) : 0;
+}
+
+static int dwc3_ep_s156_queue(struct usb_ep *ep, struct usb_request *req, gfp_t gfp_flags)
+{
+	struct dwc3_msm *mdwc = dwc3_s156_ep_to_mdwc(ep);
+	const struct usb_ep_ops *orig;
+
+	if (!mdwc || READ_ONCE(mdwc->s131_soft_lpm))
+		return -ESHUTDOWN;
+	orig = (ep->ops == &mdwc->s156_ep0_ops) ? mdwc->orig_ep0_ops : mdwc->orig_ep_ops;
+	return orig && orig->queue ? orig->queue(ep, req, gfp_flags) : -EINVAL;
+}
+
+static int dwc3_ep_s156_dequeue(struct usb_ep *ep, struct usb_request *request)
+{
+	struct dwc3_msm *mdwc = dwc3_s156_ep_to_mdwc(ep);
+	const struct usb_ep_ops *orig;
+
+	if (!mdwc || READ_ONCE(mdwc->s131_soft_lpm)) {
+		struct dwc3_ep *dep = to_dwc3_ep(ep);
+		struct dwc3 *dwc = dep ? dep->dwc : NULL;
+		struct dwc3_request *req = to_dwc3_request(request), *r;
+		unsigned long flags;
+		int ret = -EINVAL;
+		if (!dwc || !req)
+			return -EINVAL;
+		spin_lock_irqsave(&dwc->lock, flags);
+		list_for_each_entry(r, &dep->cancelled_list, list)
+			if (r == req) { dwc3_s157_giveback_no_mmio(dep, req, -ECONNRESET); ret = 0; goto out_s157; }
+		list_for_each_entry(r, &dep->pending_list, list)
+			if (r == req) { dwc3_s157_giveback_no_mmio(dep, req, -ECONNRESET); ret = 0; goto out_s157; }
+		list_for_each_entry(r, &dep->started_list, list)
+			if (r == req) { dwc3_s157_giveback_no_mmio(dep, req, -ECONNRESET); ret = 0; goto out_s157; }
+out_s157:
+		spin_unlock_irqrestore(&dwc->lock, flags);
+		return ret;
+	}
+	orig = (ep->ops == &mdwc->s156_ep0_ops) ? mdwc->orig_ep0_ops : mdwc->orig_ep_ops;
+	return orig && orig->dequeue ? orig->dequeue(ep, request) : 0;
+}
+
+static int dwc3_ep_s156_set_halt(struct usb_ep *ep, int value)
+{
+	struct dwc3_msm *mdwc = dwc3_s156_ep_to_mdwc(ep);
+	const struct usb_ep_ops *orig;
+
+	if (!mdwc || READ_ONCE(mdwc->s131_soft_lpm))
+		return -ESHUTDOWN;
+	orig = (ep->ops == &mdwc->s156_ep0_ops) ? mdwc->orig_ep0_ops : mdwc->orig_ep_ops;
+	return orig && orig->set_halt ? orig->set_halt(ep, value) : -EINVAL;
+}
+
+static int dwc3_ep_s156_set_wedge(struct usb_ep *ep)
+{
+	struct dwc3_msm *mdwc = dwc3_s156_ep_to_mdwc(ep);
+	const struct usb_ep_ops *orig;
+
+	if (!mdwc || READ_ONCE(mdwc->s131_soft_lpm))
+		return -ESHUTDOWN;
+	orig = (ep->ops == &mdwc->s156_ep0_ops) ? mdwc->orig_ep0_ops : mdwc->orig_ep_ops;
+	return orig && orig->set_wedge ? orig->set_wedge(ep) : -EINVAL;
+}
+
+static int dwc3_gadget_s156_pullup(struct usb_gadget *g, int is_on)
+{
+	struct dwc3 *dwc = gadget_to_dwc(g);
+	struct dwc3_msm *mdwc = (dwc && dwc->dev && dwc->dev->parent) ? dev_get_drvdata(dwc->dev->parent) : NULL;
+	int ret = 0;
+
+	if (!mdwc || !mdwc->orig_gadget_ops || !mdwc->orig_gadget_ops->pullup)
+		return 0;
+
+	mutex_lock(&mdwc->suspend_resume_mutex);
+	if (mdwc->s131_soft_lpm) {
+		dwc->softconnect = !!is_on;
+		dwc->pullups_connected = false;
+		dev_info(mdwc->dev, "liuqin-s156: pullup(%d) deferred in full-LPM (GDSC off)\n", !!is_on);
+		mutex_unlock(&mdwc->suspend_resume_mutex);
+		return 0;
+	}
+	ret = mdwc->orig_gadget_ops->pullup(g, is_on);
+	mutex_unlock(&mdwc->suspend_resume_mutex);
+	return ret;
+}
+
+static int dwc3_gadget_s156_udc_start(struct usb_gadget *g, struct usb_gadget_driver *driver)
+{
+	struct dwc3 *dwc = gadget_to_dwc(g);
+	struct dwc3_msm *mdwc = (dwc && dwc->dev && dwc->dev->parent) ? dev_get_drvdata(dwc->dev->parent) : NULL;
+	int ret;
+
+	if (!mdwc || !mdwc->orig_gadget_ops || !mdwc->orig_gadget_ops->udc_start)
+		return -ENODEV;
+
+	mutex_lock(&mdwc->suspend_resume_mutex);
+	ret = mdwc->orig_gadget_ops->udc_start(g, driver);
+	if (!ret && mdwc->s131_soft_lpm && !mdwc->s156_gadget_irq_disabled && dwc->irq_gadget > 0) {
+		disable_irq(dwc->irq_gadget);
+		mdwc->s156_gadget_irq_disabled = true;
+		dev_info(mdwc->dev, "liuqin-s156: udc_start in full-LPM, masked irq_gadget\n");
+	}
+	mutex_unlock(&mdwc->suspend_resume_mutex);
+	return ret;
+}
+
+static int dwc3_gadget_s156_udc_stop(struct usb_gadget *g)
+{
+	struct dwc3 *dwc = gadget_to_dwc(g);
+	struct dwc3_msm *mdwc = (dwc && dwc->dev && dwc->dev->parent) ? dev_get_drvdata(dwc->dev->parent) : NULL;
+	int ret;
+
+	if (!mdwc || !mdwc->orig_gadget_ops || !mdwc->orig_gadget_ops->udc_stop)
+		return 0;
+
+	mutex_lock(&mdwc->suspend_resume_mutex);
+	if (mdwc->s156_gadget_irq_disabled && dwc->irq_gadget > 0) {
+		enable_irq(dwc->irq_gadget);
+		mdwc->s156_gadget_irq_disabled = false;
+	}
+	ret = mdwc->orig_gadget_ops->udc_stop(g);
+	mutex_unlock(&mdwc->suspend_resume_mutex);
+	return ret;
+}
+
+static int dwc3_gadget_s156_get_frame(struct usb_gadget *g)
+{
+	struct dwc3 *dwc = gadget_to_dwc(g);
+	struct dwc3_msm *mdwc = (dwc && dwc->dev && dwc->dev->parent) ? dev_get_drvdata(dwc->dev->parent) : NULL;
+
+	if (!mdwc || READ_ONCE(mdwc->s131_soft_lpm))
+		return 0;
+	return (mdwc->orig_gadget_ops && mdwc->orig_gadget_ops->get_frame) ?
+		mdwc->orig_gadget_ops->get_frame(g) : 0;
+}
+
+static int dwc3_gadget_s156_wakeup(struct usb_gadget *g)
+{
+	struct dwc3 *dwc = gadget_to_dwc(g);
+	struct dwc3_msm *mdwc = (dwc && dwc->dev && dwc->dev->parent) ? dev_get_drvdata(dwc->dev->parent) : NULL;
+
+	if (!mdwc || READ_ONCE(mdwc->s131_soft_lpm))
+		return -EAGAIN;
+	return (mdwc->orig_gadget_ops && mdwc->orig_gadget_ops->wakeup) ?
+		mdwc->orig_gadget_ops->wakeup(g) : -EOPNOTSUPP;
+}
+
+static int dwc3_gadget_s156_func_wakeup(struct usb_gadget *g, int intf_id)
+{
+	struct dwc3 *dwc = gadget_to_dwc(g);
+	struct dwc3_msm *mdwc = (dwc && dwc->dev && dwc->dev->parent) ? dev_get_drvdata(dwc->dev->parent) : NULL;
+
+	if (!mdwc || READ_ONCE(mdwc->s131_soft_lpm))
+		return -EAGAIN;
+	return (mdwc->orig_gadget_ops && mdwc->orig_gadget_ops->func_wakeup) ?
+		mdwc->orig_gadget_ops->func_wakeup(g, intf_id) : -EOPNOTSUPP;
+}
+
+static void dwc3_msm_install_gadget_ops_guard(struct dwc3_msm *mdwc, struct dwc3 *dwc)
+{
+	int i;
+
+	if (!dwc || !dwc->gadget || !dwc->gadget->ops)
+		return;
+
+	if (dwc->gadget->ops != &mdwc->s156_gadget_ops) {
+		mdwc->orig_gadget_ops = dwc->gadget->ops;
+		mdwc->s156_gadget_ops = *mdwc->orig_gadget_ops;
+		mdwc->s156_gadget_ops.pullup = dwc3_gadget_s156_pullup;
+		mdwc->s156_gadget_ops.udc_start = dwc3_gadget_s156_udc_start;
+		mdwc->s156_gadget_ops.udc_stop = dwc3_gadget_s156_udc_stop;
+		mdwc->s156_gadget_ops.get_frame = dwc3_gadget_s156_get_frame;
+		mdwc->s156_gadget_ops.wakeup = dwc3_gadget_s156_wakeup;
+		mdwc->s156_gadget_ops.func_wakeup = dwc3_gadget_s156_func_wakeup;
+		dwc->gadget->ops = &mdwc->s156_gadget_ops;
+	}
+
+	for (i = 0; i < dwc->num_eps; i++) {
+		struct dwc3_ep *dep = dwc->eps[i];
+		if (!dep || !dep->endpoint.ops)
+			continue;
+		if (i < 2) {
+			if (dep->endpoint.ops != &mdwc->s156_ep0_ops) {
+				if (!mdwc->orig_ep0_ops) {
+					mdwc->orig_ep0_ops = dep->endpoint.ops;
+					mdwc->s156_ep0_ops = *mdwc->orig_ep0_ops;
+					mdwc->s156_ep0_ops.enable = dwc3_ep_s156_enable;
+					mdwc->s156_ep0_ops.disable = dwc3_ep_s156_disable;
+					mdwc->s156_ep0_ops.queue = dwc3_ep_s156_queue;
+					mdwc->s156_ep0_ops.dequeue = dwc3_ep_s156_dequeue;
+					mdwc->s156_ep0_ops.set_halt = dwc3_ep_s156_set_halt;
+					mdwc->s156_ep0_ops.set_wedge = dwc3_ep_s156_set_wedge;
+				}
+				dep->endpoint.ops = &mdwc->s156_ep0_ops;
+			}
+		} else {
+			if (dep->endpoint.ops != &mdwc->s156_ep_ops) {
+				if (!mdwc->orig_ep_ops) {
+					mdwc->orig_ep_ops = dep->endpoint.ops;
+					mdwc->s156_ep_ops = *mdwc->orig_ep_ops;
+					mdwc->s156_ep_ops.enable = dwc3_ep_s156_enable;
+					mdwc->s156_ep_ops.disable = dwc3_ep_s156_disable;
+					mdwc->s156_ep_ops.queue = dwc3_ep_s156_queue;
+					mdwc->s156_ep_ops.dequeue = dwc3_ep_s156_dequeue;
+					mdwc->s156_ep_ops.set_halt = dwc3_ep_s156_set_halt;
+					mdwc->s156_ep_ops.set_wedge = dwc3_ep_s156_set_wedge;
+				}
+				dep->endpoint.ops = &mdwc->s156_ep_ops;
+			}
+		}
+	}
+}
+
+static void dwc3_msm_s131_enter_soft_lpm(struct work_struct *w)
+{
+	struct dwc3_msm *mdwc = container_of(w, struct dwc3_msm, s131_lpm_work.work);
+	struct dwc3 *dwc = mdwc->dwc3 ? platform_get_drvdata(mdwc->dwc3) : NULL;
+	unsigned long flags;
+
+	mutex_lock(&mdwc->suspend_resume_mutex);
+	if (mdwc->vbus_active || mdwc->id_state == DWC3_ID_GROUND || mdwc->in_host_mode || mdwc->drd_state == DRD_STATE_HOST) {
+		mutex_unlock(&mdwc->suspend_resume_mutex);
+		return;
+	}
+	if (mdwc->s131_soft_lpm || atomic_read(&mdwc->in_lpm)) {
+		mutex_unlock(&mdwc->suspend_resume_mutex);
+		return;
+	}
+	if (!dwc || !dwc->gadget) {
+		mutex_unlock(&mdwc->suspend_resume_mutex);
+		mod_delayed_work(mdwc->sm_usb_wq, &mdwc->s131_lpm_work, msecs_to_jiffies(2000));
+		return;
+	}
+	/* liuqin-s157: deactivate gadget while GDSC/clks are ON so adbd/f_fs completes pending I/O */
+	if (dwc->gadget->udc) {
+		mutex_unlock(&mdwc->suspend_resume_mutex);
+		usb_gadget_deactivate(dwc->gadget);
+		mutex_lock(&mdwc->suspend_resume_mutex);
+		if (mdwc->vbus_active || mdwc->id_state == DWC3_ID_GROUND ||
+		    mdwc->s131_soft_lpm || atomic_read(&mdwc->in_lpm)) {
+			bool reconnect = mdwc->vbus_active || mdwc->id_state == DWC3_ID_GROUND;
+			mutex_unlock(&mdwc->suspend_resume_mutex);
+			if (reconnect)
+				usb_gadget_activate(dwc->gadget);
+			return;
+		}
+	}
+	dwc3_msm_install_gadget_ops_guard(mdwc, dwc);
+	spin_lock_irqsave(&dwc->lock, flags);
+	WRITE_ONCE(mdwc->s131_soft_lpm, true);
+	spin_unlock_irqrestore(&dwc->lock, flags);
+
+	if (dwc->gadget_driver && !mdwc->s156_gadget_irq_disabled && dwc->irq_gadget > 0) {
+		disable_irq(dwc->irq_gadget);
+		mdwc->s156_gadget_irq_disabled = true;
+	}
+	if (mdwc->wakeup_irq[PWR_EVNT_IRQ].irq > 0) {
+		disable_irq(mdwc->wakeup_irq[PWR_EVNT_IRQ].irq);
+		mdwc->s143_pwr_irq_disabled = true;
+	}
+	msm_dwc3_perf_vote_enable(mdwc, false);
+	usb_phy_notify_disconnect(mdwc->hs_phy, USB_SPEED_HIGH);
+	usb_phy_set_suspend(mdwc->hs_phy, 1);
+	usb_phy_set_suspend(mdwc->ss_phy, 1);
+	wmb();
+	clk_disable_unprepare(dwc->ref_clk);
+	clk_disable_unprepare(dwc->susp_clk);
+	mdwc->s143_dwc_clks_disabled = true;
+	dwc3_clk_enable_disable(mdwc, false, true);
+	dwc3_msm_config_gdsc(mdwc, 0);
+	dwc3_msm_update_bus_bw(mdwc, BUS_VOTE_NONE);
+	pm_relax(mdwc->dev);
+	atomic_set(&mdwc->in_lpm, 1);
+	dev_info(mdwc->dev, "liuqin-s156: entered full-LPM (dwc_clks+GDSC+eUSB2+repeater off, gadget/ep/irq guarded)\n");
+	mutex_unlock(&mdwc->suspend_resume_mutex);
+}
+
+static bool dwc3_msm_s131_exit_soft_lpm(struct dwc3_msm *mdwc, bool for_host)
+{
+	struct dwc3 *dwc = mdwc->dwc3 ? platform_get_drvdata(mdwc->dwc3) : NULL;
+	unsigned long flags;
+	int ret;
+
+	mutex_lock(&mdwc->suspend_resume_mutex);
+	if (!mdwc->s131_soft_lpm) {
+		mutex_unlock(&mdwc->suspend_resume_mutex);
+		return false;
+	}
+	pm_stay_awake(mdwc->dev);
+	dwc3_msm_update_bus_bw(mdwc, mdwc->default_bus_vote);
+	ret = dwc3_msm_config_gdsc(mdwc, 1);
+	if (ret < 0)
+		dev_err(mdwc->dev, "liuqin-s156: gdsc on failed %d\n", ret);
+	reset_control_assert(mdwc->core_reset);
+	usleep_range(1000, 1200);
+	reset_control_deassert(mdwc->core_reset);
+	usleep_range(200, 250);
+	dwc3_clk_enable_disable(mdwc, true, true);
+	if (mdwc->s143_dwc_clks_disabled && dwc) {
+		clk_prepare_enable(dwc->ref_clk);
+		clk_prepare_enable(dwc->susp_clk);
+		mdwc->s143_dwc_clks_disabled = false;
+	}
+	usb_phy_set_suspend(mdwc->ss_phy, 0);
+	usb_phy_set_suspend(mdwc->hs_phy, 0);
+	if (for_host)
+		mdwc->hs_phy->flags |= PHY_HOST_MODE;
+	else
+		mdwc->hs_phy->flags &= ~PHY_HOST_MODE;
+	ret = usb_phy_init(mdwc->hs_phy);
+	if (ret)
+		dev_err(mdwc->dev, "liuqin-s156: hs_phy re-init failed %d\n", ret);
+	dwc3_msm_set_clk_sel(mdwc);
+	dwc3_dis_sleep_mode(mdwc);
+	dwc3_msm_power_collapse_por(mdwc);
+	if (!for_host) {
+		usb_phy_notify_connect(mdwc->hs_phy, USB_SPEED_HIGH);
+		dwc3_override_vbus_status(mdwc, true);
+	} else {
+		dwc3_override_vbus_status(mdwc, false);
+	}
+	msm_dwc3_perf_vote_enable(mdwc, true);
+	dwc3_msm_set_clk_sel(mdwc);
+	atomic_set(&mdwc->in_lpm, 0);
+	if (dwc) {
+		spin_lock_irqsave(&dwc->lock, flags);
+		WRITE_ONCE(mdwc->s131_soft_lpm, false);
+		spin_unlock_irqrestore(&dwc->lock, flags);
+	} else {
+		WRITE_ONCE(mdwc->s131_soft_lpm, false);
+	}
+	if (mdwc->s156_gadget_irq_disabled) {
+		if (dwc && dwc->irq_gadget > 0)
+			enable_irq(dwc->irq_gadget);
+		mdwc->s156_gadget_irq_disabled = false;
+	}
+	if (mdwc->s143_pwr_irq_disabled) {
+		if (mdwc->wakeup_irq[PWR_EVNT_IRQ].irq > 0)
+			enable_irq(mdwc->wakeup_irq[PWR_EVNT_IRQ].irq);
+		mdwc->s143_pwr_irq_disabled = false;
+	}
+	dev_info(mdwc->dev, "liuqin-s156: exited full-LPM (GDSC+clks+eUSB2+UTMI_CLK_SEL restored)\n");
+	mutex_unlock(&mdwc->suspend_resume_mutex);
+
+	if (!for_host && dwc && dwc->gadget) {
+		usb_gadget_deactivate(dwc->gadget);
+		msleep(50);
+		usb_gadget_activate(dwc->gadget);
+		dev_info(mdwc->dev, "liuqin-s156: gadget deactivated/activated cleanly after full-LPM\n");
+	}
+	return true;
+}
+
+static int dwc3_msm_reboot(struct notifier_block *nb, unsigned long action, void *data)
+{
+	struct dwc3_msm *mdwc = container_of(nb, struct dwc3_msm, reboot_nb);
+
+	cancel_delayed_work_sync(&mdwc->s131_lpm_work);
+	dwc3_msm_s131_exit_soft_lpm(mdwc, false);
+	/* Drain role work before device_shutdown() takes the device locks. */
 
 	dbg_log_string("Entry\n");
 	dwc3_msm_set_role(mdwc, USB_ROLE_NONE);
 	mdwc->dis_role_switch = true;
 	flush_workqueue(mdwc->sm_usb_wq);
+	return NOTIFY_DONE;
 }
 
 static int dwc3_msm_host_ss_powerdown(struct dwc3_msm *mdwc)
@@ -7160,6 +7667,8 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 		dbg_event(0xFF, "StrtHost gync",
 			atomic_read(&mdwc->dev->power.usage_count));
 		clk_set_rate(mdwc->core_clk, mdwc->core_clk_rate);
+		dwc3_override_vbus_status(mdwc, false);
+		usb_phy_init(mdwc->hs_phy);
 
 		usb_redriver_notify_connect(mdwc->redriver,
 				mdwc->ss_phy->flags & PHY_LANE_A ?
@@ -7388,6 +7897,22 @@ static int dwc3_otg_start_peripheral(struct dwc3_msm *mdwc, int on)
 		if (dwc3_msm_get_max_speed(mdwc) >= USB_SPEED_SUPER)
 			usb_phy_notify_connect(mdwc->ss_phy, USB_SPEED_SUPER);
 
+		bool re_connect = false;
+
+		spin_lock_irqsave(&dwc->lock, flags);
+		if ((dwc->connected || dwc->softconnect) && dwc->gadget &&
+		    dwc->gadget->udc && dwc->gadget->udc->driver) {
+			spin_unlock_irqrestore(&dwc->lock, flags);
+			dev_info(mdwc->dev,
+				 "liuqin: disconnect racing gadget before hs_phy init\n");
+			usb_gadget_disconnect(dwc->gadget);
+			re_connect = true;
+		} else {
+			spin_unlock_irqrestore(&dwc->lock, flags);
+		}
+
+		mdwc->hs_phy->flags &= ~PHY_HOST_MODE;
+		usb_phy_init(mdwc->hs_phy);
 		usb_phy_notify_connect(mdwc->hs_phy, USB_SPEED_HIGH);
 
 		/*
@@ -7415,15 +7940,20 @@ static int dwc3_otg_start_peripheral(struct dwc3_msm *mdwc, int on)
 
 		usb_role_switch_set_role(mdwc->dwc3_drd_sw, USB_ROLE_DEVICE);
 		clk_set_rate(mdwc->core_clk, mdwc->core_clk_rate);
+		if (dwc->gadget && dwc->gadget->deactivated)
+			usb_gadget_activate(dwc->gadget);
 
 		/*
 		 * Check udc->driver to find out if we are bound to udc or not.
 		 */
 		spin_lock_irqsave(&dwc->lock, flags);
-		if ((mdwc->force_disconnect) && (!dwc->softconnect) &&
-			(dwc->gadget) && (dwc->gadget->udc->driver)) {
+		if ((mdwc->force_disconnect || re_connect) && (!dwc->softconnect) &&
+			(dwc->gadget) && (dwc->gadget->udc) && (dwc->gadget->udc->driver)) {
 			spin_unlock_irqrestore(&dwc->lock, flags);
 			dbg_event(0xFF, "Force Pullup", 0);
+			if (re_connect)
+				dev_info(mdwc->dev,
+					 "liuqin: reconnect gadget after hs_phy init\n");
 			usb_gadget_connect(dwc->gadget);
 			spin_lock_irqsave(&dwc->lock, flags);
 		}
@@ -7441,6 +7971,7 @@ static int dwc3_otg_start_peripheral(struct dwc3_msm *mdwc, int on)
 		dwc3_msm_write_reg_field(mdwc->base, DWC3_GUSB2PHYCFG(0),
 					DWC3_GUSB2PHYCFG_SUSPHY, 0);
 
+		dwc3_override_vbus_status(mdwc, false);
 		mdwc->in_device_mode = false;
 		usb_phy_notify_disconnect(mdwc->hs_phy, USB_SPEED_HIGH);
 		usb_phy_set_power(mdwc->hs_phy, 0);
@@ -7579,6 +8110,12 @@ static void dwc3_otg_sm_work(struct work_struct *w)
 				dbg_event(0xFF, "Force:SUSP",
 						atomic_read(&mdwc->dev->power.usage_count));
 				pm_runtime_suspend(mdwc->dev);
+				if (test_bit(WAIT_FOR_LPM, &mdwc->inputs) &&
+				    (!test_bit(ID, &mdwc->inputs) || test_bit(B_SESS_VLD, &mdwc->inputs))) {
+					dev_info(mdwc->dev, "liuqin: clearing stuck WAIT_FOR_LPM (usage=%d) for role switch\n",
+						 atomic_read(&mdwc->dev->power.usage_count));
+					clear_bit(WAIT_FOR_LPM, &mdwc->inputs);
+				}
 			} else
 				dev_info(mdwc->dev, "enter in lpm after:%d ms\n",20*timeout);
 		}
@@ -7849,6 +8386,9 @@ static int dwc3_core_prepare(struct device *dev)
 	 * and PM resume callbacks, and allowing the driver to issue a resume
 	 * using PM runtime instead. (within the complete() callback)
 	 */
+	if (mdwc->s131_soft_lpm)
+		return 1;
+
 	if (pm_runtime_enabled(dev) && pm_runtime_suspended(dev))
 		return 1;
 
@@ -7874,6 +8414,9 @@ static void dwc3_core_complete(struct device *dev)
 	 * to cable status, or XHCI status to wake up the DWC3 core.
 	 */
 	dbg_event(0xFF, "Core PM complete", dev->power.direct_complete);
+
+	if (mdwc->s131_soft_lpm)
+		return;
 
 	if (!mdwc->in_host_mode) {
 		dbg_event(0xFF, "Queue ResWrk", 0);
@@ -7938,7 +8481,6 @@ MODULE_DEVICE_TABLE(of, of_dwc3_matach);
 static struct platform_driver dwc3_msm_driver = {
 	.probe		= dwc3_msm_probe,
 	.remove		= dwc3_msm_remove,
-	.shutdown	= dwc3_msm_shutdown,
 	.driver		= {
 		.name	= "msm-dwc3",
 		.pm	= &dwc3_msm_dev_pm_ops,

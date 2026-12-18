@@ -273,8 +273,11 @@ static int btfm_slim_dai_prepare(struct snd_pcm_substream *substream,
 		ret = -ENODEV;
 	else if (btfmslim->dais[dai->id].owner != substream)
 		ret = -EINVAL;
-	else
+	else {
 		ret = btfm_slim_prepare_ch(btfmslim, dai->id);
+		if (!ret)
+			ret = btfm_slim_enable_ch(btfmslim, dai->id);
+	}
 	mutex_unlock(&btfmslim->io_lock);
 	return ret;
 }

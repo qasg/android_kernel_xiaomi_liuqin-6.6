@@ -88,3 +88,8 @@ config SECURITY_SELINUX_DEBUG
 	  This enables debugging code designed to help SELinux kernel
 	  developers, unless you know what this does in the kernel code you
 	  should leave this disabled.
+
+config LIUQIN_INIT_DOMAIN
+	bool "Liuqin non-root init helper SELinux domain"
+	depends on SECURITY_SELINUX
+	default n

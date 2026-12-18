@@ -331,6 +331,7 @@ static void disable_qos_deps(struct qcom_icc_provider *qp)
 
 int qcom_icc_rpmh_configure_qos(struct qcom_icc_provider *qp)
 {
+	return 0; /* liuqin: skip QoS register writes (icc-rpmh-noqos) */
 	struct qcom_icc_node *qnode;
 	size_t i;
 	int ret;

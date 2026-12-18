@@ -1705,8 +1705,8 @@ static void dwc3_get_properties(struct dwc3 *dwc)
 	 */
 	tx_fifo_resize_max_num = 6;
 
-	/* default to a single XHCI interrupter */
-	num_hc_interrupters = 1;
+	/* default to hardware max (0 -> xhci.c uses HCS_MAX_INTRS for USB audio offload) */
+	num_hc_interrupters = 0;
 
 	dwc->maximum_speed = usb_get_maximum_speed(dev);
 	dwc->max_ssp_rate = usb_get_maximum_ssp_rate(dev);

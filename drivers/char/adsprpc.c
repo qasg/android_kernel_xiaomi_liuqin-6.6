@@ -4505,6 +4505,9 @@ bail:
 	return err;
 }
 
+static bool skip_adsp_release_on_shutdown;
+module_param(skip_adsp_release_on_shutdown, bool, 0600);
+
 static int fastrpc_release_current_dsp_process(struct fastrpc_file *fl)
 {
 	int err = 0;
@@ -4517,6 +4520,12 @@ static int fastrpc_release_current_dsp_process(struct fastrpc_file *fl)
 	if (!fl) {
 		err = -EBADF;
 		goto bail;
+	}
+	/* System shutdown will reset ADSP and discard its process table. */
+	if (READ_ONCE(skip_adsp_release_on_shutdown) && fl->cid == ADSP_DOMAIN_ID &&
+	    fl->file_close == FASTRPC_PROCESS_EXIT_START) {
+		pr_info("liuqin-fastrpc: skip ADSP release during shutdown pid=%d\n", fl->tgid);
+		return 0;
 	}
 	cid = fl->cid;
 	VERIFY(err, VALID_FASTRPC_CID(cid));
@@ -4559,6 +4568,8 @@ static int fastrpc_release_current_dsp_process(struct fastrpc_file *fl)
 	 * with non-zero msg PID for the DSP to directly use
 	 * that info to kill the remote process.
 	 */
+	pr_info("liuqin-fastrpc: release pid=%d cid=%d pd=%d initialized=%d\n",
+		fl->tgid, fl->cid, fl->pd, fl->dsp_proc_init);
 	VERIFY(err, 0 == (err = fastrpc_internal_invoke(fl,
 		FASTRPC_MODE_PARALLEL, KERNEL_MSG_WITH_NONZERO_PID, &ioctl)));
 	spin_lock_irqsave(&fl->apps->hlock, irq_flags);

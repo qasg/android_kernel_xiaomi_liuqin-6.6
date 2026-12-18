@@ -519,6 +519,8 @@ struct xiaomi_legacy_touch_request {
 
 static bool xiaomi_legacy_touch_cmd(unsigned int cmd)
 {
+	if (cmd == 0)
+		return true;
 	return _IOC_TYPE(cmd) == XIAOMI_LEGACY_TOUCH_TYPE &&
 	       _IOC_SIZE(cmd) == 0 && _IOC_DIR(cmd) == _IOC_NONE &&
 	       _IOC_NR(cmd) <= XIAOMI_LEGACY_TOUCH_GET_MAX;
