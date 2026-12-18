@@ -1,0 +1,11 @@
+phy-qcom-qmp-pcie.ko
+pci-msm-drv.ko
+mhi.ko
+qrtr-mhi.ko
+cnss_nl.ko
+cnss_plat_ipc_qmi_svc.ko
+cnss_utils.ko
+wlan_firmware_service.ko
+memory_dump_v2.ko
+cnss2.ko
+wlan.ko

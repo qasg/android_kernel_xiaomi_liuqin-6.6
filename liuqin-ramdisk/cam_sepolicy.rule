@@ -1,0 +1,28 @@
+allow priv_app_36 vendor_hal_camerapostproc_xiaomi_hwservice hwservice_manager find
+allow priv_app_36 hal_camera_default binder { call transfer }
+allow hal_camera_default priv_app_36 binder { call transfer }
+allow priv_app_36 vendor_camera_sensor_prop file { read open getattr map }
+allow priv_app_36 vendor_panel_info_prop file { read open getattr map }
+allow init vendor_sysfs_graphics file { write open }
+allow { platform_app system_app priv_app priv_app_36 system_server oiface oplus_game_service } oplus_game_opt_proc dir { search getattr read open ioctl }
+allow { platform_app system_app priv_app priv_app_36 system_server oiface oplus_game_service } oplus_game_opt_proc file { read write getattr open ioctl lock append map }
+allowxperm { platform_app system_app priv_app priv_app_36 system_server oiface oplus_game_service } oplus_game_opt_proc file ioctl { 0xe101-0xe109 0xe001-0xe005 0xdf00-0xdf05 0xdd00-0xdd05 }
+allow { priv_app priv_app_36 system_app oiface oplus_game_service } proc_frame_boost_ctrl file { read write getattr open ioctl }
+allow { priv_app priv_app_36 system_app oiface oplus_game_service } proc_frame_boost_sys_ctrl file { read write getattr open ioctl }
+dontaudit domain oplus_scheduler_sched_assist_proc dir search
+dontaudit domain oplus_scheduler_sched_assist_proc file { read write open getattr }
+allowxperm priv_app_36 proc_frame_boost_ctrl file ioctl 0xde00-0xdeff
+allow { platform_app_36 untrusted_app untrusted_app_34 audioserver mediaserver bootanim } { proc_frame_boost_ctrl proc_frame_boost_sys_ctrl } file { read write getattr open ioctl }
+allowxperm { platform_app_36 untrusted_app untrusted_app_34 audioserver mediaserver bootanim } { proc_frame_boost_ctrl proc_frame_boost_sys_ctrl } file ioctl 0xde00-0xdeff
+allow { priv_app priv_app_36 platform_app platform_app_36 } proc_pegasus_x_kpie_perf_ctrl file { read write getattr open ioctl }
+allow { untrusted_app untrusted_app_34 audioserver mediaserver bootanim } proc_pegasus_x_kpie_perf_ctrl file { read write getattr open ioctl }
+allowxperm { priv_app priv_app_36 platform_app platform_app_36 } proc_pegasus_x_kpie_perf_ctrl file ioctl 0xfb00-0xfbff
+allowxperm { untrusted_app untrusted_app_34 audioserver mediaserver bootanim } proc_pegasus_x_kpie_perf_ctrl file ioctl 0xfb00-0xfbff
+allow vendor_init audio_prop property_service set
+allow audioserver hal_audio_default process getsched
+allow hal_face_oplus { graphics_config_prop zygote_config_prop } file { read open getattr map }
+allow installd apex_art_data_file dir { search getattr read open }
+allow installd { build_attestation_prop vendor_default_prop } file { read open getattr map }
+allow { mediaprovider mediaprovider_app mtp } functionfs dir { search read open getattr }
+allow { mediaprovider mediaprovider_app mtp } functionfs file { ioctl read write getattr lock append map open watch watch_reads }
+allowxperm { mediaprovider mediaprovider_app mtp } functionfs file ioctl 0x6700-0x67ff

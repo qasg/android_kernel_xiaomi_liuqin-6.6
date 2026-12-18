@@ -1,0 +1,364 @@
+on early-init
+    setprop vendor.usb.use_gadget_hal 1
+    setprop vendor.usb.use_ffs_mtp 1
+    setprop vendor.usb.controller a600000.dwc3
+    setprop vendor.usb.rndis.func.name rndis
+    # s122: Bind mounts moved into liuqin-early-setup.sh (u:r:ksu:s0) to avoid Enforcing init mounton denials
+    write /sys/module/firmware_class/parameters/path /dev/liuqin-fw
+    setprop persist.sys.renderengine.retry 0
+    setprop debug.renderengine.backend skiaglthreaded
+    setprop debug.renderengine.vulkan false
+    setprop vendor.gralloc.disable_ubwc 0
+
+on property:ro.persistent_properties.ready=true
+    setprop persist.sys.renderengine.retry 0
+
+on init
+    # s208: Strip ghost VINTF HALs after apexd-bootstrap (early-init) and BEFORE init.rc starts servicemanager
+    exec_start liuqin_vintf_strip
+
+import /system/etc/init/hw/init.rc
+import /system/etc/init
+import /system_ext/etc/init
+import /vendor/etc/init
+import /odm/etc/init
+import /product/etc/init
+
+on init
+    write /sys/module/firmware_class/parameters/path /dev/liuqin-fw
+    symlink /dev/block/platform/soc/1d84000.ufshc /dev/block/bootdevice
+    symlink /dev/block/platform/soc/1d84000.ufshc/by-name /dev/block/bootdevice/by-name
+    exec u:r:ksu:s0 root root -- /system/bin/mkdir -p /data/adb /data/adb/ksu /data/adb/modules
+
+service liuqin_pin_display /system/bin/sh /metadata/liuqin-pin-display.sh
+    user root
+    group root system graphics
+    seclabel u:r:ksu:s0
+    disabled
+    oneshot
+
+service liuqin_pin_display_watch /system/bin/sh /metadata/liuqin-pin-display.sh watch
+    user root
+    group root system graphics
+    seclabel u:r:ksu:s0
+    disabled
+    oneshot
+
+service liuqin_post_boot /system/bin/sh /metadata/liuqin-post-boot.sh
+    user root
+    group root system wakelock graphics
+    seclabel u:r:ksu:s0
+    disabled
+    oneshot
+
+service liuqin_ram_expansion /system/bin/sh /metadata/liuqin-ram-expansion.sh
+    user root
+    group root system
+    seclabel u:r:ksu:s0
+    disabled
+    oneshot
+
+service cnss-daemon /vendor/bin/cnss-daemon -n -l
+    class late_start
+    user system
+    group system inet net_admin wifi
+    capabilities NET_ADMIN
+
+service liuqin_patchprop /dev/liuqin-patchprop
+    user root
+    group root
+    seclabel u:r:ksu:s0
+    disabled
+    oneshot
+
+service liuqin_qcom_props /system/bin/sh /metadata/liuqin-qcom-props.sh
+    user root
+    group root
+    seclabel u:r:ksu:s0
+    disabled
+    oneshot
+
+
+
+service liuqin_wifi_init /system/bin/sh /metadata/liuqin-wifi-init.sh boot
+    user root
+    group root system wifi net_admin
+    seclabel u:r:ksu:s0
+    disabled
+    oneshot
+
+service liuqin_camera_init /system/bin/sh /metadata/liuqin-camera-init.sh
+    user root
+    group root system camera
+    seclabel u:r:ksu:s0
+    disabled
+    oneshot
+
+# s152: allow vendor.camera-provider-2-7 recovery instead of permanent 1-strike kill
+
+service liuqin_vintf_strip /system/bin/sh /metadata/liuqin-vintf-strip.sh
+    user root
+    group root system
+    seclabel u:r:ksu:s0
+    disabled
+    oneshot
+
+service liuqin_vcomm_v6fix /system/bin/sh /system/bin/liuqin-vcomm-v6fix.sh
+    user root
+    group root net_admin
+    seclabel u:r:ksu:s0
+    oneshot
+    disabled
+
+service secureelement-hal_1_2 /vendor/bin/hw/vendor.qti.secure_element@1.2-service
+    user system
+    group system
+    disabled
+
+service liuqin_early_setup /system/bin/sh /metadata/liuqin-early-setup.sh
+    user root
+    group root system shell usb
+    seclabel u:r:ksu:s0
+    disabled
+    oneshot
+
+service liuqin_start_slpi /system/bin/sh /metadata/liuqin-slpi.sh
+    user root
+    group root
+    seclabel u:r:ksu:s0
+    disabled
+    oneshot
+
+service liuqin_seed_sensors /system/bin/sh /metadata/liuqin-seed-sensors.sh
+    user root
+    group root system
+    seclabel u:r:ksu:s0
+    disabled
+    oneshot
+
+on early-init
+    setprop ro.oplus.wifi.wsa none
+    setprop ro.vendor.oplus.wifi.wsa none
+
+on early-fs
+    mount configfs none /config
+    mkdir /config/usb_gadget/g1 0770 system usb
+    mkdir /config/usb_gadget/g1/functions/ffs.mtp 0770 system usb
+    mkdir /config/usb_gadget/g1/functions/ffs.ptp 0770 system usb
+    mkdir /config/usb_gadget/g1/functions/ffs.adb 0770 system usb
+    mkdir /dev/usb-ffs 0775 shell system
+    mkdir /dev/usb-ffs/mtp 0770 mtp mtp
+    mount functionfs mtp /dev/usb-ffs/mtp rmode=0770,fmode=0660,uid=1024,gid=1024,no_disconnect=1
+    mkdir /dev/usb-ffs/ptp 0770 mtp mtp
+    mount functionfs ptp /dev/usb-ffs/ptp rmode=0770,fmode=0660,uid=1024,gid=1024,no_disconnect=1
+    mkdir /dev/usb-ffs/adb 0770 shell system
+    mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=1000,rmode=0770,fmode=0660
+    exec_start liuqin_early_setup
+    start vold
+
+on post-fs
+    chown media audio /sys/kernel/snd_card/card_state
+    chown media audio /sys/kernel/aud_dev/state
+    setprop debug.sf.disable_client_composition_cache 0
+    setprop debug.sf.predict_hwc_composition_strategy 0
+    setprop debug.sf.enable_gl_backpressure 0
+    setprop debug.sf.early.app.duration 11000000
+    setprop debug.sf.early.sf.duration 6500000
+    setprop debug.sf.earlyGl.app.duration 11000000
+    setprop debug.sf.earlyGl.sf.duration 9500000
+    setprop debug.sf.late.app.duration 11000000
+    setprop debug.sf.late.sf.duration 6500000
+    setprop debug.sf.set_idle_timer_ms 6000
+    setprop log.tag.OplusAudioxEffect_AIDL W
+    setprop log.tag.SurfaceFlinger W
+    setprop log.tag.bt_device_interop W
+
+service liuqin_vndk33 /system/bin/sh /metadata/liuqin-vndk33.sh
+    user root
+    group root system
+    seclabel u:r:ksu:s0
+    disabled
+    oneshot
+
+on property:apexd.status=activated
+    exec_start liuqin_vndk33
+
+on property:apexd.status=ready
+    exec_start liuqin_vndk33
+
+on property:apex.all.ready=true
+    exec_start liuqin_vndk33
+
+on boot
+    exec_start liuqin_vndk33
+
+on post-fs-data
+    setprop debug.sf.enable_hwc_vds 0
+    exec_start liuqin_vndk33
+    rm /cache/recovery/opex_update
+    rm /data/cache/recovery/opex_update
+    exec u:r:ksu:s0 root root -- /system/bin/rm -f /cache/recovery/opex_update /data/cache/recovery/opex_update
+    copy /metadata/patchprop /dev/liuqin-patchprop
+    chmod 0755 /dev/liuqin-patchprop
+    exec u:r:ksu:s0 root root -- /system/bin/sh -c "/system/bin/chcon u:object_r:system_file:s0 /dev/liuqin-patchprop"
+    exec_start liuqin_patchprop
+    exec_start liuqin_qcom_props
+    chown bluetooth system /dev/ttyHS0
+    chmod 0660 /dev/ttyHS0
+    chown bluetooth net_bt /sys/class/rfkill/rfkill0/state
+    chown bluetooth net_bt /sys/class/rfkill/rfkill0/type
+    start installd
+
+service liuqin_mount_deadline /system/bin/sh /metadata/liuqin-mount-deadline.sh
+    user root
+    group root
+    seclabel u:r:ksu:s0
+    disabled
+    oneshot
+
+on fs
+    start logd
+    start hwservicemanager
+    class_start early_hal
+
+on late-fs
+    start liuqin_mount_deadline
+on late-fs && property:sys.liuqin.userdata_probe=1
+    mount_all /metadata/liuqin-userdata.fstab --late
+    swapon_all /metadata/liuqin-userdata.fstab
+
+on late-fs
+    exec u:r:ksu:s0 root root -- /system/bin/sh /metadata/liuqin-userdata-probe.sh
+
+
+
+on property:init.svc.vendor.audio-hal=restarting
+    stop vendor.audio-hal
+
+on early-boot
+    # s204: Override post-fs-data SF durations before surfaceflinger starts on boot
+    setprop debug.sf.disable_client_composition_cache 0
+    setprop debug.sf.predict_hwc_composition_strategy 0
+    setprop debug.sf.enable_gl_backpressure 0
+    setprop debug.sf.early.app.duration 11000000
+    setprop debug.sf.early.sf.duration 6500000
+    setprop debug.sf.earlyGl.app.duration 11000000
+    setprop debug.sf.earlyGl.sf.duration 9500000
+    setprop debug.sf.late.app.duration 11000000
+    setprop debug.sf.late.sf.duration 6500000
+    setprop debug.sf.set_idle_timer_ms 6000
+    setprop log.tag.OplusAudioxEffect_AIDL W
+    setprop log.tag.SurfaceFlinger W
+    setprop log.tag.bt_device_interop W
+    setprop debug.liuqin.camera.ready 0
+    chown system system /sys/class/backlight/panel0-backlight/brightness
+    exec u:r:ksu:s0 root root -- /system/bin/rm -f /cache/recovery/opex_update /data/cache/recovery/opex_update
+    exec_start liuqin_patchprop
+    exec_start liuqin_qcom_props
+    exec_start liuqin_seed_sensors
+    start liuqin_start_slpi
+    chown bluetooth system /dev/ttyHS0
+    chmod 0660 /dev/ttyHS0
+    start installd
+
+on boot
+    exec u:r:ksu:s0 root root -- /system/bin/rm -f /cache/recovery/opex_update /data/cache/recovery/opex_update
+    exec_start liuqin_patchprop
+    stop vendor.camera-provider-2-7
+    write /dev/cpuset/audio-app/cpus 1-2
+    write /sys/block/sda/queue/scheduler mq-deadline
+    write /sys/block/sdb/queue/scheduler mq-deadline
+    write /sys/block/sdc/queue/scheduler mq-deadline
+    write /sys/block/sdd/queue/scheduler mq-deadline
+    write /sys/block/sde/queue/scheduler mq-deadline
+    write /sys/block/sdf/queue/scheduler mq-deadline
+    start liuqin_post_boot
+    start liuqin_pin_display
+    chown bluetooth system /dev/ttyHS0
+    chmod 0660 /dev/ttyHS0
+    chown bluetooth net_bt /sys/class/rfkill/rfkill0/state
+    chown bluetooth net_bt /sys/class/rfkill/rfkill0/type
+    start installd
+
+on property:init.svc.vendor.qti.hardware.display.composer=running
+    start liuqin_pin_display
+
+on property:init.svc.surfaceflinger=running
+    start liuqin_pin_display
+
+on property:init.svc.vendor.camera-provider-2-7=running && property:debug.liuqin.camera.ready=0
+    stop vendor.camera-provider-2-7
+
+
+on property:debug.rebootdetect.capture=true
+    write /sys/class/backlight/panel0-backlight/bl_power 4
+    write /sys/class/backlight/panel0-backlight/brightness 0
+    write /sys/kernel/shutdown_wlan/shutdown 1
+    stop cnss-daemon
+    stop rebootdetectcapture
+
+on shutdown
+    write /sys/class/backlight/panel0-backlight/bl_power 4
+    write /sys/class/backlight/panel0-backlight/brightness 0
+    write /sys/kernel/shutdown_wlan/shutdown 1
+    stop cnss-daemon
+    stop rebootdetectcapture
+    write /sys/module/frpc_adsprpc/parameters/skip_adsp_release_on_shutdown Y
+    stop liuqin_pin_display_watch
+    exec u:r:ksu:s0 root root -- /system/bin/sh /metadata/liuqin-shutdown-bl.sh
+
+
+on property:sys.hans.enable=*
+    start liuqin_pin_display
+
+on post-fs-data
+    exec u:r:ksu:s0 root root -- /system/bin/sh -c "/system/bin/chcon u:object_r:system_file:s0 /metadata/QPerformance.jar"
+    exec u:r:ksu:s0 root root -- /system/bin/sh -c "/system/bin/chcon u:object_r:vendor_configs_file:s0 /metadata/camxoverridesettings.txt /metadata/liuqin-userdata.fstab"
+
+on property:sys.boot_completed=1
+    chown media audio /sys/kernel/aud_dev/state
+    start liuqin_wifi_init
+    start liuqin_camera_init
+    write /dev/cpuset/background/cpus 0-3
+    write /dev/cpuset/system-background/cpus 0-3
+    write /dev/cpuset/h-background/cpus 0-3
+    write /dev/cpuset/display/cpus 4-7
+    write /dev/cpuset/sf/cpus 4-7
+    start liuqin_pin_display
+    start liuqin_pin_display_watch
+    start liuqin_ram_expansion
+    # s132: stop noisy/redundant background services
+    stop dpmd
+    stop dpmQmiMgr
+    stop vendor.trusteduilistener
+    mkdir /config/usb_gadget/g1/functions/rndis.rndis 0770 system usb
+    stop xg_rndis_ifname
+
+on property:init.svc.xg_rndis_ifname=running
+    stop xg_rndis_ifname
+
+on property:persist.sys.oplus.nandswap=*
+    start liuqin_ram_expansion
+
+on property:persist.sys.oplus.nandswap.swapsize=*
+    start liuqin_ram_expansion
+
+on property:sys.oplus.nandswap.init=true
+    start liuqin_ram_expansion
+
+on property:init.svc.init.oplus.nandswap.sh=stopped
+    start liuqin_ram_expansion
+
+service liuqin_live_kmsg /system/bin/sh /metadata/liuqin-live-kmsg.sh
+    user root
+    group root log
+    seclabel u:r:ksu:s0
+    disabled
+    oneshot
+
+# s204: Keep RenderEngine blur cache, predict_hwc=0, and responsive GPU wakeup across blur levels
+on property:persist.sys.liuqin.blur_level=low
+    setprop debug.renderengine.blur_cache 1
+    setprop debug.sf.predict_hwc_composition_strategy 0
+
+on property:sys.boot_completed=1 && property:persist.sys.liuqin.blur_level=*
