@@ -6963,16 +6963,25 @@ static int dwc3_ep_s156_disable(struct usb_ep *ep)
 	if (!mdwc || READ_ONCE(mdwc->s131_soft_lpm)) {
 		struct dwc3_ep *dep = to_dwc3_ep(ep);
 		struct dwc3 *dwc = dep ? dep->dwc : NULL;
-		struct dwc3_request *req, *tmp;
+		struct dwc3_request *req;
 		unsigned long flags;
 		if (dwc) {
 			spin_lock_irqsave(&dwc->lock, flags);
-			list_for_each_entry_safe(req, tmp, &dep->cancelled_list, list)
+			while (!list_empty(&dep->cancelled_list)) {
+				req = list_first_entry(&dep->cancelled_list,
+						       struct dwc3_request, list);
 				dwc3_s157_giveback_no_mmio(dep, req, -ESHUTDOWN);
-			list_for_each_entry_safe(req, tmp, &dep->started_list, list)
+			}
+			while (!list_empty(&dep->started_list)) {
+				req = list_first_entry(&dep->started_list,
+						       struct dwc3_request, list);
 				dwc3_s157_giveback_no_mmio(dep, req, -ESHUTDOWN);
-			list_for_each_entry_safe(req, tmp, &dep->pending_list, list)
+			}
+			while (!list_empty(&dep->pending_list)) {
+				req = list_first_entry(&dep->pending_list,
+						       struct dwc3_request, list);
 				dwc3_s157_giveback_no_mmio(dep, req, -ESHUTDOWN);
+			}
 			dep->flags &= ~DWC3_EP_WAIT_TRANSFER_COMPLETE;
 			spin_unlock_irqrestore(&dwc->lock, flags);
 		}

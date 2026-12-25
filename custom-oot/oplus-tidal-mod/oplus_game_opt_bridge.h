@@ -9,20 +9,28 @@ static int gamt_state = 0;
 
 static void clear_all_game_boosts(void)
 {
-	struct tidal_entry *e;
+	struct tidal_entry *e, *to_free[32];
+	struct hlist_node *tmp;
 	pid_t rs[32]; u32 nm[32];
-	int n = 0, bkt, i; unsigned long fl;
+	int n = 0, nf = 0, bkt, i; unsigned long fl;
 	spin_lock_irqsave(&tidal_lock, fl);
-	hash_for_each(tidal_ht, bkt, e, node) {
+	hash_for_each_safe(tidal_ht, bkt, tmp, e, node) {
 		if (e->game_boost > 0) {
 			e->game_boost = 0;
 			if (n < 32) {
 				u32 v = compute_uclamp_min(e);
 				if (v != e->applied_min) { e->applied_min = v; rs[n] = e->tid; nm[n] = v; n++; }
 			}
+			if (nf < 32 && !e->ux_state && !e->im_flag &&
+			    !e->binder_ux && !e->qos_level && !e->game_boost) {
+				hash_del(&e->node);
+				atomic_dec(&tracked_cnt);
+				to_free[nf++] = e;
+			}
 		}
 	}
 	spin_unlock_irqrestore(&tidal_lock, fl);
+	for (i = 0; i < nf; i++) kfree(to_free[i]);
 	for (i = 0; i < n; i++) apply_task_uclamp(rs[i], nm[i], 1024);
 }
 static void game_decay_fn(struct work_struct *w) { clear_all_game_boosts(); game_render_tid = 0; }

@@ -303,7 +303,7 @@ int __scm_smc_call(struct device *dev, const struct qcom_scm_desc *desc,
 	}
 
 	if (trace)
-		pr_info("qseecom-listener-scm: enter fnid=0x%x arginfo=0x%x listener=%llu pa=0x%llx bytes=%llu call_type=%u\n",
+		pr_debug("qseecom-listener-scm: enter fnid=0x%x arginfo=0x%x listener=%llu pa=0x%llx bytes=%llu call_type=%u\n",
 			trace_fnid, desc->arginfo,
 			(unsigned long long)desc->args[0],
 			(unsigned long long)desc->args[1],
@@ -321,7 +321,7 @@ int __scm_smc_call(struct device *dev, const struct qcom_scm_desc *desc,
 
 	if (ret) {
 		if (trace)
-			pr_info("qseecom-listener-scm: exit fnid=0x%x listener=%llu local_ret=%d raw_valid=0\n",
+			pr_debug("qseecom-listener-scm: exit fnid=0x%x listener=%llu local_ret=%d raw_valid=0\n",
 				trace_fnid, (unsigned long long)desc->args[0], ret);
 		return ret;
 	}
@@ -334,7 +334,7 @@ int __scm_smc_call(struct device *dev, const struct qcom_scm_desc *desc,
 
 	ret = (long)smc_res.a0 ? qcom_scm_remap_error(smc_res.a0) : 0;
 	if (trace)
-		pr_info("qseecom-listener-scm: exit fnid=0x%x listener=%llu local_ret=0 raw_valid=1 raw_a0=0x%lx errno=%d secure_result_valid=%u secure_result=0x%lx\n",
+		pr_debug("qseecom-listener-scm: exit fnid=0x%x listener=%llu local_ret=0 raw_valid=1 raw_a0=0x%lx errno=%d secure_result_valid=%u secure_result=0x%lx\n",
 			trace_fnid, (unsigned long long)desc->args[0], smc_res.a0,
 			ret, (unsigned int)!ret, ret ? 0UL : smc_res.a1);
 

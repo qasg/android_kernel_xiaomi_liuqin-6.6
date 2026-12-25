@@ -1,8 +1,26 @@
 #ifdef CONFIG_ZRAM_WRITEBACK
+#define ZRAM_HS_MAX_SCAN 65536UL
+static struct workqueue_struct *zram_hs_wq;
+
+static inline void zram_hs_queue_work(struct zram *zram, unsigned long delay_ms)
+{
+	struct workqueue_struct *wq = zram_hs_wq ? zram_hs_wq : system_wq;
+	queue_delayed_work(wq, &zram->hs_work, msecs_to_jiffies(delay_ms));
+}
+
 static void zram_hs_mark_idle_batch(struct zram *zram, unsigned long max_mark)
 {
-	unsigned long nr_pages = zram->disksize >> PAGE_SHIFT, idx, m = 0;
-	for (idx = 0; idx < nr_pages && m < max_mark; idx++) {
+	unsigned long nr_pages = zram->disksize >> PAGE_SHIFT;
+	unsigned long max_scan, scanned, idx, m = 0;
+
+	if (!nr_pages)
+		return;
+	max_scan = min(nr_pages, ZRAM_HS_MAX_SCAN);
+	idx = zram->hs_mark_idx;
+	if (idx >= nr_pages)
+		idx = 0;
+
+	for (scanned = 0; scanned < max_scan && m < max_mark; scanned++) {
 		zram_slot_lock(zram, idx);
 		if (zram_allocated(zram, idx) && !zram_test_flag(zram, idx, ZRAM_WB) &&
 		    !zram_test_flag(zram, idx, ZRAM_SAME) && !zram_test_flag(zram, idx, ZRAM_UNDER_WB) &&
@@ -11,60 +29,121 @@ static void zram_hs_mark_idle_batch(struct zram *zram, unsigned long max_mark)
 			m++;
 		}
 		zram_slot_unlock(zram, idx);
-		if ((idx & 0x3ff) == 0) cond_resched();
+		if (++idx >= nr_pages)
+			idx = 0;
+		if ((scanned & 0x3ff) == 0)
+			cond_resched();
 	}
+	zram->hs_mark_idx = idx;
 	zram->hs_idle_marked += m;
 }
+
 static unsigned long zram_hs_wb_batch(struct zram *zram, unsigned long max_wb)
 {
-	unsigned long nr_pages = zram->disksize >> PAGE_SHIFT, idx, done = 0, blk_idx = 0;
-	struct bio bio; struct bio_vec bv;
-	struct page *page = alloc_page(GFP_KERNEL);
-	if (!page) return 0;
-	for (idx = 0; idx < nr_pages && done < max_wb; idx++) {
+	unsigned long nr_pages = zram->disksize >> PAGE_SHIFT;
+	unsigned long max_scan, scanned, idx, done = 0, blk_idx = 0;
+	bool wb_limited = false;
+	struct bio bio;
+	struct bio_vec bv;
+	struct page *page;
+
+	if (!nr_pages)
+		return 0;
+	spin_lock(&zram->wb_limit_lock);
+	wb_limited = zram->wb_limit_enable && !zram->bd_wb_limit;
+	spin_unlock(&zram->wb_limit_lock);
+	if (wb_limited)
+		return 0;
+
+	page = alloc_page(GFP_KERNEL);
+	if (!page)
+		return 0;
+
+	max_scan = min(nr_pages, ZRAM_HS_MAX_SCAN);
+	idx = zram->hs_wb_idx;
+	if (idx >= nr_pages)
+		idx = 0;
+
+	for (scanned = 0; scanned < max_scan && done < max_wb; scanned++) {
+		unsigned long cur = idx;
+
+		if (++idx >= nr_pages)
+			idx = 0;
 		if (!atomic_read(&zram->hs_enable) || atomic_read(&zram->hs_dev_life) ||
-		    atomic_read(&zram->hs_swapd_pause)) break;
-		spin_lock(&zram->wb_limit_lock);
-		if (zram->wb_limit_enable && !zram->bd_wb_limit) { spin_unlock(&zram->wb_limit_lock); break; }
-		spin_unlock(&zram->wb_limit_lock);
-		if (!blk_idx && !(blk_idx = alloc_block_bdev(zram))) break;
-		zram_slot_lock(zram, idx);
-		if (!zram_allocated(zram, idx) || zram_test_flag(zram, idx, ZRAM_WB) ||
-		    zram_test_flag(zram, idx, ZRAM_SAME) || zram_test_flag(zram, idx, ZRAM_UNDER_WB) ||
-		    (!zram_test_flag(zram, idx, ZRAM_IDLE) && !zram_test_flag(zram, idx, ZRAM_HUGE))) {
-			zram_slot_unlock(zram, idx); continue;
+		    atomic_read(&zram->hs_swapd_pause))
+			break;
+		zram_slot_lock(zram, cur);
+		if (!zram_allocated(zram, cur) || zram_test_flag(zram, cur, ZRAM_WB) ||
+		    zram_test_flag(zram, cur, ZRAM_SAME) || zram_test_flag(zram, cur, ZRAM_UNDER_WB) ||
+		    (!zram_test_flag(zram, cur, ZRAM_IDLE) && !zram_test_flag(zram, cur, ZRAM_HUGE))) {
+			zram_slot_unlock(zram, cur);
+			if ((scanned & 0x3ff) == 0)
+				cond_resched();
+			continue;
 		}
-		zram_set_flag(zram, idx, ZRAM_UNDER_WB); zram_set_flag(zram, idx, ZRAM_IDLE);
-		zram_slot_unlock(zram, idx);
-		if (zram_read_page(zram, page, idx, NULL)) {
-			zram_slot_lock(zram, idx);
-			zram_clear_flag(zram, idx, ZRAM_UNDER_WB); zram_clear_flag(zram, idx, ZRAM_IDLE);
-			zram_slot_unlock(zram, idx); continue;
+		if (!blk_idx) {
+			zram_slot_unlock(zram, cur);
+			blk_idx = alloc_block_bdev(zram);
+			if (!blk_idx)
+				break;
+			zram_slot_lock(zram, cur);
+			if (!zram_allocated(zram, cur) || zram_test_flag(zram, cur, ZRAM_WB) ||
+			    zram_test_flag(zram, cur, ZRAM_SAME) || zram_test_flag(zram, cur, ZRAM_UNDER_WB) ||
+			    (!zram_test_flag(zram, cur, ZRAM_IDLE) && !zram_test_flag(zram, cur, ZRAM_HUGE))) {
+				zram_slot_unlock(zram, cur);
+				continue;
+			}
 		}
-		bio_init(&bio, zram->bdev, &bv, 1, REQ_OP_WRITE | REQ_SYNC);
+		zram_set_flag(zram, cur, ZRAM_UNDER_WB);
+		zram_set_flag(zram, cur, ZRAM_IDLE);
+		zram_slot_unlock(zram, cur);
+		if (zram_read_page(zram, page, cur, NULL)) {
+			zram_slot_lock(zram, cur);
+			zram_clear_flag(zram, cur, ZRAM_UNDER_WB);
+			zram_clear_flag(zram, cur, ZRAM_IDLE);
+			zram_slot_unlock(zram, cur);
+			continue;
+		}
+		bio_init(&bio, zram->bdev, &bv, 1, REQ_OP_WRITE);
 		bio.bi_iter.bi_sector = blk_idx * (PAGE_SIZE >> 9);
 		__bio_add_page(&bio, page, PAGE_SIZE, 0);
 		if (submit_bio_wait(&bio)) {
-			zram_slot_lock(zram, idx);
-			zram_clear_flag(zram, idx, ZRAM_UNDER_WB); zram_clear_flag(zram, idx, ZRAM_IDLE);
-			zram_slot_unlock(zram, idx); continue;
+			zram_slot_lock(zram, cur);
+			zram_clear_flag(zram, cur, ZRAM_UNDER_WB);
+			zram_clear_flag(zram, cur, ZRAM_IDLE);
+			zram_slot_unlock(zram, cur);
+			continue;
 		}
 		atomic64_inc(&zram->stats.bd_writes);
-		zram_slot_lock(zram, idx);
-		if (!zram_allocated(zram, idx) || !zram_test_flag(zram, idx, ZRAM_IDLE)) {
-			zram_clear_flag(zram, idx, ZRAM_UNDER_WB); zram_clear_flag(zram, idx, ZRAM_IDLE);
-			zram_slot_unlock(zram, idx); continue;
+		zram_slot_lock(zram, cur);
+		if (!zram_allocated(zram, cur) || !zram_test_flag(zram, cur, ZRAM_IDLE)) {
+			zram_clear_flag(zram, cur, ZRAM_UNDER_WB);
+			zram_clear_flag(zram, cur, ZRAM_IDLE);
+			zram_slot_unlock(zram, cur);
+			continue;
 		}
-		zram_free_page(zram, idx); zram_clear_flag(zram, idx, ZRAM_UNDER_WB);
-		zram_set_flag(zram, idx, ZRAM_WB); zram_set_element(zram, idx, blk_idx);
-		blk_idx = 0; atomic64_inc(&zram->stats.pages_stored);
+		zram_free_page(zram, cur);
+		zram_clear_flag(zram, cur, ZRAM_UNDER_WB);
+		zram_set_flag(zram, cur, ZRAM_WB);
+		zram_set_element(zram, cur, blk_idx);
+		blk_idx = 0;
+		atomic64_inc(&zram->stats.pages_stored);
 		spin_lock(&zram->wb_limit_lock);
-		if (zram->wb_limit_enable && zram->bd_wb_limit > 0) zram->bd_wb_limit -= 1UL << (PAGE_SHIFT - 12);
+		if (zram->wb_limit_enable) {
+			if (zram->bd_wb_limit > 0)
+				zram->bd_wb_limit -= 1UL << (PAGE_SHIFT - 12);
+			wb_limited = !zram->bd_wb_limit;
+		}
 		spin_unlock(&zram->wb_limit_lock);
-		zram_slot_unlock(zram, idx);
-		if ((++done & 0x3f) == 0) cond_resched();
+		zram_slot_unlock(zram, cur);
+		if (wb_limited)
+			break;
+		if ((++done & 0x3f) == 0)
+			cond_resched();
 	}
-	if (blk_idx) free_block_bdev(zram, blk_idx);
+	zram->hs_wb_idx = idx;
+	if (blk_idx)
+		free_block_bdev(zram, blk_idx);
 	__free_page(page);
 	return done;
 }
@@ -72,8 +151,11 @@ static unsigned long zram_hs_wb_batch(struct zram *zram, unsigned long max_wb)
 static void hybridswap_work_fn(struct work_struct *work)
 {
 	struct zram *zram = container_of(to_delayed_work(work), struct zram, hs_work);
-	unsigned long avail_mb, compr_mb;
-	if (!atomic_read(&zram->hs_enable)) return;
+	unsigned long avail_mb, compr_mb, wb_done = 0;
+	unsigned long next_ms = 45000;
+
+	if (!atomic_read(&zram->hs_enable))
+		return;
 	if (!atomic_read(&zram->hs_dev_life) && !atomic_read(&zram->hs_swapd_pause)) {
 		if (down_read_trylock(&zram->init_lock)) {
 			if (init_done(zram) && zram->backing_dev) {
@@ -83,14 +165,17 @@ static void hybridswap_work_fn(struct work_struct *work)
 					zram->hs_wb_cycles++;
 					if ((zram->hs_wb_cycles % 3) == 1)
 						zram_hs_mark_idle_batch(zram, 8192);
-					zram->hs_wb_pages += zram_hs_wb_batch(zram, 4096);
+					wb_done = zram_hs_wb_batch(zram, 4096);
+					zram->hs_wb_pages += wb_done;
+					if (wb_done > 0)
+						next_ms = 15000;
 				}
 			}
 			up_read(&zram->init_lock);
 		}
 	}
 	if (atomic_read(&zram->hs_enable))
-		schedule_delayed_work(&zram->hs_work, msecs_to_jiffies(10000));
+		zram_hs_queue_work(zram, next_ms);
 }
 
 static ssize_t hybridswap_core_enable_show(struct device *dev, struct device_attribute *a, char *buf)
@@ -104,7 +189,7 @@ static ssize_t hybridswap_enable_store(struct device *dev, struct device_attribu
 	struct zram *zram = dev_to_zram(dev);
 	unsigned long v;
 	if (kstrtoul(buf, 0, &v)) return -EINVAL;
-	if (v) { atomic_set(&zram->hs_enable, 1); schedule_delayed_work(&zram->hs_work, msecs_to_jiffies(10000)); }
+	if (v) { atomic_set(&zram->hs_enable, 1); zram_hs_queue_work(zram, 15000); }
 	else { atomic_set(&zram->hs_enable, 0); cancel_delayed_work_sync(&zram->hs_work); }
 	return len;
 }

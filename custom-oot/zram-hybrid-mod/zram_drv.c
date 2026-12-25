@@ -2031,6 +2031,8 @@ static void zram_reset_device(struct zram *zram)
 #ifdef CONFIG_ZRAM_WRITEBACK
 	atomic_set(&zram->hs_enable, 0);
 	cancel_delayed_work_sync(&zram->hs_work);
+	zram->hs_mark_idx = 0;
+	zram->hs_wb_idx = 0;
 #endif
 	down_write(&zram->init_lock);
 
@@ -2453,17 +2455,33 @@ static int __init zram_init(void)
 {
 	int ret;
 
+#ifdef CONFIG_ZRAM_WRITEBACK
+	zram_hs_wq = alloc_workqueue("zram_hs",
+				     WQ_UNBOUND | WQ_MEM_RECLAIM | WQ_FREEZABLE, 1);
+	if (!zram_hs_wq)
+		return -ENOMEM;
+#endif
+
 	BUILD_BUG_ON(__NR_ZRAM_PAGEFLAGS > BITS_PER_LONG);
 
 	ret = cpuhp_setup_state_multi(CPUHP_ZCOMP_PREPARE, "block/zram:prepare",
 				      zcomp_cpu_up_prepare, zcomp_cpu_dead);
-	if (ret < 0)
+	if (ret < 0) {
+#ifdef CONFIG_ZRAM_WRITEBACK
+		destroy_workqueue(zram_hs_wq);
+		zram_hs_wq = NULL;
+#endif
 		return ret;
+	}
 
 	ret = class_register(&zram_control_class);
 	if (ret) {
 		pr_err("Unable to register zram-control class\n");
 		cpuhp_remove_multi_state(CPUHP_ZCOMP_PREPARE);
+#ifdef CONFIG_ZRAM_WRITEBACK
+		destroy_workqueue(zram_hs_wq);
+		zram_hs_wq = NULL;
+#endif
 		return ret;
 	}
 
@@ -2473,6 +2491,10 @@ static int __init zram_init(void)
 		pr_err("Unable to get major number\n");
 		class_unregister(&zram_control_class);
 		cpuhp_remove_multi_state(CPUHP_ZCOMP_PREPARE);
+#ifdef CONFIG_ZRAM_WRITEBACK
+		destroy_workqueue(zram_hs_wq);
+		zram_hs_wq = NULL;
+#endif
 		return -EBUSY;
 	}
 
@@ -2489,12 +2511,24 @@ static int __init zram_init(void)
 
 out_error:
 	destroy_devices();
+#ifdef CONFIG_ZRAM_WRITEBACK
+	if (zram_hs_wq) {
+		destroy_workqueue(zram_hs_wq);
+		zram_hs_wq = NULL;
+	}
+#endif
 	return ret;
 }
 
 static void __exit zram_exit(void)
 {
 	destroy_devices();
+#ifdef CONFIG_ZRAM_WRITEBACK
+	if (zram_hs_wq) {
+		destroy_workqueue(zram_hs_wq);
+		zram_hs_wq = NULL;
+	}
+#endif
 }
 
 module_init(zram_init);

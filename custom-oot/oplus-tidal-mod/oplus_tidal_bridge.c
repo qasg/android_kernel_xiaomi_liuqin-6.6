@@ -16,8 +16,8 @@
 #include <linux/hashtable.h>
 #include <linux/jiffies.h>
 
-#define TIDAL_BITS 8
-#define MAX_TRACKED 512
+#define TIDAL_BITS 9
+#define MAX_TRACKED 1024
 
 struct tidal_entry {
 	struct hlist_node node;
@@ -37,6 +37,7 @@ static atomic64_t stat_fb_fling = ATOMIC64_INIT(0), stat_fb_launch = ATOMIC64_IN
 static atomic64_t stat_fb_unk = ATOMIC64_INIT(0), stat_fb_decayed = ATOMIC64_INIT(0);
 static atomic_t last_fb_unk_cmd = ATOMIC_INIT(0);
 static atomic64_t stat_qos_set = ATOMIC64_INIT(0), stat_uclamp_ok = ATOMIC64_INIT(0), stat_gopt = ATOMIC64_INIT(0);
+static atomic64_t stat_evicted = ATOMIC64_INIT(0);
 static int fb_enabled = 1, audio_status = 0;
 
 static void apply_task_uclamp(pid_t tid, u32 umin, u32 umax)
@@ -76,30 +77,32 @@ static u32 compute_uclamp_min(const struct tidal_entry *e)
 	return u;
 }
 
-static struct tidal_entry *find_or_alloc_locked(pid_t tid)
+static struct tidal_entry *alloc_or_evict_locked(pid_t tid, pid_t *evicted_tid)
 {
 	struct tidal_entry *e, *oldest = NULL;
 	struct hlist_node *tmp;
 	int bkt;
-	hash_for_each_possible(tidal_ht, e, node, tid) {
-		if (e->tid == tid) { e->last_jiffies = jiffies; return e; }
-	}
 	if (atomic_read(&tracked_cnt) >= MAX_TRACKED) {
 		hash_for_each_safe(tidal_ht, bkt, tmp, e, node) {
 			if (!oldest || time_before(e->last_jiffies, oldest->last_jiffies))
 				oldest = e;
 		}
 		if (oldest) {
+			if (oldest->applied_min > 0)
+				*evicted_tid = oldest->tid;
+			atomic64_inc(&stat_evicted);
 			hash_del(&oldest->node);
 			memset(oldest, 0, sizeof(*oldest));
-			oldest->tid = tid; oldest->last_jiffies = jiffies;
+			oldest->tid = tid;
+			oldest->last_jiffies = jiffies;
 			hash_add(tidal_ht, &oldest->node, tid);
 			return oldest;
 		}
 	}
 	e = kzalloc(sizeof(*e), GFP_ATOMIC);
 	if (!e) return NULL;
-	e->tid = tid; e->last_jiffies = jiffies;
+	e->tid = tid;
+	e->last_jiffies = jiffies;
 	hash_add(tidal_ht, &e->node, tid);
 	atomic_inc(&tracked_cnt);
 	return e;
@@ -108,11 +111,25 @@ static struct tidal_entry *find_or_alloc_locked(pid_t tid)
 static void update_tid_state(pid_t tid, int field, s32 val)
 {
 	unsigned long flags;
-	struct tidal_entry *e;
+	struct tidal_entry *e = NULL, *cur, *to_free = NULL;
+	pid_t evicted_tid = 0;
 	u32 nmin = 0, omin = 0;
 	if (tid <= 0) return;
 	spin_lock_irqsave(&tidal_lock, flags);
-	e = find_or_alloc_locked(tid);
+	hash_for_each_possible(tidal_ht, cur, node, tid) {
+		if (cur->tid == tid) {
+			cur->last_jiffies = jiffies;
+			e = cur;
+			break;
+		}
+	}
+	if (!e) {
+		if (val <= 0) {
+			spin_unlock_irqrestore(&tidal_lock, flags);
+			return;
+		}
+		e = alloc_or_evict_locked(tid, &evicted_tid);
+	}
 	if (e) {
 		omin = e->applied_min;
 		if (field == 0) e->ux_state = val;
@@ -122,9 +139,19 @@ static void update_tid_state(pid_t tid, int field, s32 val)
 		else if (field == 4) e->game_boost = val;
 		nmin = compute_uclamp_min(e);
 		e->applied_min = nmin;
+		if (!e->ux_state && !e->im_flag && !e->binder_ux &&
+		    !e->qos_level && !e->game_boost) {
+			hash_del(&e->node);
+			atomic_dec(&tracked_cnt);
+			to_free = e;
+		}
 	}
 	spin_unlock_irqrestore(&tidal_lock, flags);
-	if (e && nmin != omin) apply_task_uclamp(tid, nmin, 1024);
+	kfree(to_free);
+	if (evicted_tid > 0 && evicted_tid != tid)
+		apply_task_uclamp(evicted_tid, 0, 1024);
+	if (e && nmin != omin)
+		apply_task_uclamp(tid, nmin, 1024);
 }
 
 static s32 get_tid_field(pid_t tid, int field)
@@ -263,6 +290,7 @@ struct fb_boost_slot {
 };
 static struct fb_boost_slot fb_slots[FB_BOOST_SLOTS];
 static DEFINE_SPINLOCK(fb_boost_lock);
+static unsigned long fb_next_decay;
 static void fb_decay_fn(struct work_struct *w);
 static DECLARE_DELAYED_WORK(fb_decay_work, fb_decay_fn);
 
@@ -298,15 +326,18 @@ static void fb_decay_fn(struct work_struct *w)
 			has_next = true;
 		}
 	}
+	if (has_next) {
+		unsigned long delay = time_after(next_exp, now) ? (next_exp - now) : 1;
+		fb_next_decay = next_exp;
+		mod_delayed_work(system_wq, &fb_decay_work, delay);
+	} else {
+		fb_next_decay = 0;
+	}
 	spin_unlock_irqrestore(&fb_boost_lock, flags);
 
 	for (i = 0; i < nexp; i++) {
 		apply_task_uclamp(expired[i], lookup_base_uclamp(expired[i]), 1024);
 		atomic64_inc(&stat_fb_decayed);
-	}
-	if (has_next) {
-		unsigned long delay = time_after(next_exp, jiffies) ? (next_exp - jiffies) : 1;
-		mod_delayed_work(system_wq, &fb_decay_work, delay);
 	}
 }
 
@@ -348,13 +379,17 @@ static void trigger_temp_boost(pid_t tid, u32 umin, unsigned long ms)
 		fb_slots[dst].umin = umin;
 		fb_slots[dst].expire = exp;
 	}
+	if (!fb_next_decay || time_before(exp, fb_next_decay)) {
+		unsigned long delay = time_after(exp, now) ? (exp - now) : 1;
+		fb_next_decay = exp;
+		mod_delayed_work(system_wq, &fb_decay_work, delay);
+	}
 	spin_unlock_irqrestore(&fb_boost_lock, flags);
 
 	if (evicted > 0 && evicted != tid)
 		apply_task_uclamp(evicted, lookup_base_uclamp(evicted), 1024);
 	if (need_apply)
 		apply_task_uclamp(tid, umin, 1024);
-	schedule_delayed_work(&fb_decay_work, msecs_to_jiffies(ms));
 }
 
 static long fb_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
@@ -362,39 +397,44 @@ static long fb_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	struct ofb_ctrl_data d;
 	atomic64_inc(&stat_fb_ioctl);
 	if (!fb_enabled) return 0;
-	if (_IOC_SIZE(cmd) == sizeof(d)) {
+	switch (cmd) {
+	case 0xc030de04: /* ofbSfFrameMissed */
+	case 0xc030de02: /* ofbBoostHint / ofbCfgFrameTask */
+	case 0xc030de05: /* ofbSfComposeHint */
+	case 0xc030fb07: /* ofbNotifyFling */
+	case 0xc030fb05: /* ofbNotifyColdLaunch */
+	case 0xc030fb06: /* ofbNotifyLaunch */
+	case 0xc030fb04: /* ofbNotifyActivityChange */
 		if (copy_from_user(&d, (void __user *)arg, sizeof(d)))
 			return -EFAULT;
-		switch (cmd) {
-		case 0xc030de04: /* ofbSfFrameMissed */
-			atomic64_inc(&stat_fb_missed);
-			trigger_temp_boost(d.pid > 0 ? d.pid : current->pid, 512, 100);
-			break;
-		case 0xc030de02: /* ofbBoostHint / ofbCfgFrameTask */
-			if (d.tid > 0 || d.pid > 0)
-				trigger_temp_boost(d.tid > 0 ? d.tid : d.pid, 480, 120);
-			break;
-		case 0xc030de05: /* ofbSfComposeHint */
-			trigger_temp_boost(d.pid > 0 ? d.pid : current->pid, 480, 80);
-			break;
-		case 0xc030fb07: /* ofbNotifyFling */
-			atomic64_inc(&stat_fb_fling);
-			trigger_temp_boost(d.h_pid > 0 ? d.h_pid : current->pid, 540, 160);
-			break;
-		case 0xc030fb05: /* ofbNotifyColdLaunch */
-		case 0xc030fb06: /* ofbNotifyLaunch */
-		case 0xc030fb04: /* ofbNotifyActivityChange */
-			atomic64_inc(&stat_fb_launch);
-			trigger_temp_boost(d.h_pid > 0 ? d.h_pid : current->pid, 640, 300);
-			break;
-		default:
-			atomic64_inc(&stat_fb_unk);
-			atomic_set(&last_fb_unk_cmd, (int)cmd);
-			break;
-		}
-	} else {
+		break;
+	default:
 		atomic64_inc(&stat_fb_unk);
 		atomic_set(&last_fb_unk_cmd, (int)cmd);
+		return 0;
+	}
+	switch (cmd) {
+	case 0xc030de04:
+		atomic64_inc(&stat_fb_missed);
+		trigger_temp_boost(d.pid > 0 ? d.pid : current->pid, 512, 100);
+		break;
+	case 0xc030de02:
+		if (d.tid > 0 || d.pid > 0)
+			trigger_temp_boost(d.tid > 0 ? d.tid : d.pid, 480, 120);
+		break;
+	case 0xc030de05:
+		trigger_temp_boost(d.pid > 0 ? d.pid : current->pid, 480, 80);
+		break;
+	case 0xc030fb07:
+		atomic64_inc(&stat_fb_fling);
+		trigger_temp_boost(d.h_pid > 0 ? d.h_pid : current->pid, 540, 160);
+		break;
+	case 0xc030fb05:
+	case 0xc030fb06:
+	case 0xc030fb04:
+		atomic64_inc(&stat_fb_launch);
+		trigger_temp_boost(d.h_pid > 0 ? d.h_pid : current->pid, 640, 300);
+		break;
 	}
 	return 0;
 }
@@ -407,21 +447,19 @@ struct qos_req { s32 id_or_cnt; s32 level; s32 tids[64]; };
 
 static long qos_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
-	struct qos_req *r;
+	struct qos_req r;
 	int i, n;
 	if (cmd == 0x40107001) return 0;
 	if (cmd == 0x41087101 || cmd == 0x41087102 || cmd == 0x41087103) {
-		r = kmalloc(sizeof(*r), GFP_KERNEL);
-		if (!r) return -ENOMEM;
-		if (copy_from_user(r, (void __user *)arg, sizeof(*r))) { kfree(r); return -EFAULT; }
+		if (copy_from_user(&r, (void __user *)arg, sizeof(r)))
+			return -EFAULT;
 		atomic64_inc(&stat_qos_set);
-		if (cmd == 0x41087101) update_tid_state(r->id_or_cnt, 3, r->level);
-		else if (cmd == 0x41087102) update_tid_state(r->id_or_cnt & 0x00ffffff, 3, r->level);
+		if (cmd == 0x41087101) update_tid_state(r.id_or_cnt, 3, r.level);
+		else if (cmd == 0x41087102) update_tid_state(r.id_or_cnt & 0x00ffffff, 3, r.level);
 		else {
-			n = clamp(r->id_or_cnt, 0, 64);
-			for (i = 0; i < n; i++) update_tid_state(r->tids[i], 3, r->level);
+			n = clamp(r.id_or_cnt, 0, 64);
+			for (i = 0; i < n; i++) update_tid_state(r.tids[i], 3, r.level);
 		}
-		kfree(r);
 	}
 	return 0;
 }
@@ -442,7 +480,8 @@ static const struct proc_ops audio_ops = { .proc_write = int_write, .proc_read =
 
 static int info_show(struct seq_file *m, void *v)
 {
-	seq_printf(m, "oplus_tidal_bridge active=1 fb_enabled=%d tracked=%d\n", fb_enabled, atomic_read(&tracked_cnt));
+	seq_printf(m, "oplus_tidal_bridge active=1 fb_enabled=%d tracked=%d evicted=%lld\n",
+		fb_enabled, atomic_read(&tracked_cnt), atomic64_read(&stat_evicted));
 	seq_printf(m, "ux_set=%lld ux_get=%lld im_set=%lld binder_ux=%lld qos_set=%lld\n",
 		atomic64_read(&stat_ux_set), atomic64_read(&stat_ux_get), atomic64_read(&stat_im_set),
 		atomic64_read(&stat_binder_ux), atomic64_read(&stat_qos_set));
@@ -451,7 +490,7 @@ static int info_show(struct seq_file *m, void *v)
 		atomic64_read(&stat_fb_launch), atomic64_read(&stat_uclamp_ok));
 	seq_printf(m, "fb_decayed=%lld fb_unk=%lld last_unk=0x%08x\n",
 		atomic64_read(&stat_fb_decayed), atomic64_read(&stat_fb_unk), (unsigned int)atomic_read(&last_fb_unk_cmd));
-	seq_printf(m, "game_opt_ioctl=%lld game_render=%lld game_gamt=%lld game_pid=%d render_tid=%d version=v5-s204\n",
+	seq_printf(m, "game_opt_ioctl=%lld game_render=%lld game_gamt=%lld game_pid=%d render_tid=%d version=v6-s222\n",
 		atomic64_read(&stat_gopt), atomic64_read(&stat_game_render), atomic64_read(&stat_game_gamt), game_pid, game_render_tid);
 	return 0;
 }

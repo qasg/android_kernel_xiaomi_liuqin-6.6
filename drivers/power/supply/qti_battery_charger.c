@@ -1779,7 +1779,7 @@ static int power_supply_read_temp(struct thermal_zone_device *tzd,
 	*temp = batt_temp * 100;
 	if( batt_temp!= last_temp) {
 		last_temp = batt_temp;
-		pr_err("batt_thermal temp:%d ,delta:%lld rc=%d\n",batt_temp,delta, rc);
+		pr_debug("batt_thermal temp:%d ,delta:%lld rc=%d\n",batt_temp,delta, rc);
 	}
 	return 0;
 }
