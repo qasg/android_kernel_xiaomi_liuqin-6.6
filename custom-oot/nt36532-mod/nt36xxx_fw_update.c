@@ -28,6 +28,12 @@ const struct firmware *fw_entry = NULL;
 static size_t fw_need_write_size = 0;
 static uint8_t *fwbuf = NULL;
 
+void nvt_fwu_free_buf(void)
+{
+	kfree(fwbuf);
+	fwbuf = NULL;
+}
+
 struct nvt_ts_bin_map {
 	char name[12];
 	uint32_t BIN_addr;

@@ -1454,12 +1454,14 @@ static ssize_t request_vdm_cmd_store(const struct class *c,
 {
 	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
 						battery_class);
-	int cmd, ret;
-	unsigned char buffer[64];
-	unsigned char data[32];
-	int ccount;
+	int cmd = 0, ret;
+	unsigned char buffer[64] = { 0 };
+	unsigned char data[32] = { 0 };
+	int ccount = 0;
 
-	ret = sscanf(buf, "%d,%s\n", &cmd, buffer);
+	ret = sscanf(buf, "%d,%63s", &cmd, buffer);
+	if (ret != 2)
+		return -EINVAL;
 
 	StringToHex(buffer, data, &ccount);
 	usbpd_request_vdm_cmd(bcdev, cmd, (unsigned int *)data);
@@ -5334,99 +5336,54 @@ static int add_xiaomi_uevent(const struct device *dev, struct kobj_uevent_env *e
 	struct battery_chg_dev *bcdev = platform_get_drvdata(pdev);
 
 	char *prop_buf = NULL;
-	char uevent_string[MAX_UEVENT_LENGTH+1];
 #if defined(CONFIG_MI_WIRELESS) && !defined(CONFIG_WIRELESS_REVERSE_CLOSE)
 #if defined(CONFIG_MI_PEN_WIRELESS)
 	int val;
 #endif
 #endif
+#define XM_ADD_UEVENT_PROP(show_fn, key) do { \
+	prop_buf[0] = '\0'; \
+	if (show_fn(&(bcdev->battery_class), NULL, prop_buf) > 0) \
+		add_uevent_var(env, "%s=%s", (key), prop_buf); \
+} while (0)
+
 	prop_buf = (char *)get_zeroed_page(GFP_KERNEL);
 	if (!prop_buf)
 		return 0;
 
 #if defined(CONFIG_MI_WIRELESS)
 #if !defined(CONFIG_WIRELESS_REVERSE_CLOSE)
-	reverse_chg_state_show( &(bcdev->battery_class), NULL, prop_buf);
-	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_REVERSE_CHG_STATE=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
-
+	prop_buf[0] = '\0';
+	if (reverse_chg_state_show(&(bcdev->battery_class), NULL, prop_buf) > 0) {
+		add_uevent_var(env, "POWER_SUPPLY_REVERSE_CHG_STATE=%s", prop_buf);
 #if defined(CONFIG_MI_PEN_WIRELESS)
-	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_REVERSE_PEN_CHG_STATE=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
-
-	pen_hall3_show( &(bcdev->battery_class), NULL, prop_buf);
-	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_PEN_HALL3=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
-	pen_hall4_show( &(bcdev->battery_class), NULL, prop_buf);
-	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_PEN_HALL4=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
-
-	pen_soc_show( &(bcdev->battery_class), NULL, prop_buf);
-	if (!kstrtoint(prop_buf, 10, &val)) {
-		if (val != 0xff) {
-			// if(val < 100)
-			// 	val += 1;
-			snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_REVERSE_PEN_SOC=%d", val);
-			add_uevent_var(env, uevent_string);
-		}
+		add_uevent_var(env, "POWER_SUPPLY_REVERSE_PEN_CHG_STATE=%s", prop_buf);
+#endif
 	}
-
-	pen_mac_show( &(bcdev->battery_class), NULL, prop_buf);
-	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_PEN_MAC=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
+#if defined(CONFIG_MI_PEN_WIRELESS)
+	XM_ADD_UEVENT_PROP(pen_hall3_show, "POWER_SUPPLY_PEN_HALL3");
+	XM_ADD_UEVENT_PROP(pen_hall4_show, "POWER_SUPPLY_PEN_HALL4");
+	prop_buf[0] = '\0';
+	if (pen_soc_show(&(bcdev->battery_class), NULL, prop_buf) > 0 &&
+	    !kstrtoint(prop_buf, 10, &val) && val != 0xff)
+		add_uevent_var(env, "POWER_SUPPLY_REVERSE_PEN_SOC=%d", val);
+	XM_ADD_UEVENT_PROP(pen_mac_show, "POWER_SUPPLY_PEN_MAC");
 #endif
-
-	reverse_chg_mode_show( &(bcdev->battery_class), NULL, prop_buf);
-	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_REVERSE_CHG_MODE=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
+	XM_ADD_UEVENT_PROP(reverse_chg_mode_show, "POWER_SUPPLY_REVERSE_CHG_MODE");
 #endif
-
-	tx_mac_show( &(bcdev->battery_class), NULL, prop_buf);
-	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_TX_MAC=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
-
-
-
-	rx_cep_show( &(bcdev->battery_class), NULL, prop_buf);
-	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_RX_CEP=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
-
-	rx_cr_show( &(bcdev->battery_class), NULL, prop_buf);
-	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_RX_CR=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
-
-	wls_fw_state_show( &(bcdev->battery_class), NULL, prop_buf);
-	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_WLS_FW_STATE=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
-
-	wls_car_adapter_show( &(bcdev->battery_class), NULL, prop_buf);
-	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_WLS_CAR_ADAPTER=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
-
-	tx_adapter_show( &(bcdev->battery_class), NULL, prop_buf);
-	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_TX_ADAPTER=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
+	XM_ADD_UEVENT_PROP(tx_mac_show, "POWER_SUPPLY_TX_MAC");
+	XM_ADD_UEVENT_PROP(rx_cep_show, "POWER_SUPPLY_RX_CEP");
+	XM_ADD_UEVENT_PROP(rx_cr_show, "POWER_SUPPLY_RX_CR");
+	XM_ADD_UEVENT_PROP(wls_fw_state_show, "POWER_SUPPLY_WLS_FW_STATE");
+	XM_ADD_UEVENT_PROP(wls_car_adapter_show, "POWER_SUPPLY_WLS_CAR_ADAPTER");
+	XM_ADD_UEVENT_PROP(tx_adapter_show, "POWER_SUPPLY_TX_ADAPTER");
 #endif
-
-	soc_decimal_show( &(bcdev->battery_class), NULL, prop_buf);
-	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_SOC_DECIMAL=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
-
-	soc_decimal_rate_show( &(bcdev->battery_class), NULL, prop_buf);
-	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_SOC_DECIMAL_RATE=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
-
-	shutdown_delay_show( &(bcdev->battery_class), NULL, prop_buf);
-	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_SHUTDOWN_DELAY=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
-
-	quick_charge_type_show( &(bcdev->battery_class), NULL, prop_buf);
-	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_QUICK_CHARGE_TYPE=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
-
-	connector_temp_show( &(bcdev->battery_class), NULL, prop_buf);
-	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_CONNECTOR_TEMP=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
+	XM_ADD_UEVENT_PROP(soc_decimal_show, "POWER_SUPPLY_SOC_DECIMAL");
+	XM_ADD_UEVENT_PROP(soc_decimal_rate_show, "POWER_SUPPLY_SOC_DECIMAL_RATE");
+	XM_ADD_UEVENT_PROP(shutdown_delay_show, "POWER_SUPPLY_SHUTDOWN_DELAY");
+	XM_ADD_UEVENT_PROP(quick_charge_type_show, "POWER_SUPPLY_QUICK_CHARGE_TYPE");
+	XM_ADD_UEVENT_PROP(connector_temp_show, "POWER_SUPPLY_CONNECTOR_TEMP");
+#undef XM_ADD_UEVENT_PROP
 
 	free_page((unsigned long)prop_buf);
 	return 0;

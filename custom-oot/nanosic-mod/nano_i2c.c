@@ -145,9 +145,9 @@ int Nanosic_i2c_read(struct nano_i2c_client *i2c_client, void *buf, size_t len)
 	ret = i2c_transfer(i2c_client->adapter, msg, 2);
 	mutex_unlock(&i2c_client->read_mutex);
 
-	if (ret < 0) {
+	if (ret != 2) {
 		dbgprint(ERROR_LEVEL, "i2c_transfer read error: %d\n", ret);
-		return ret;
+		return ret < 0 ? ret : -EIO;
 	}
 	return (int)len;
 }
@@ -179,9 +179,9 @@ int Nanosic_i2c_write(struct nano_i2c_client *i2c_client, const void *buf, size_
 	ret = i2c_transfer(i2c_client->adapter, &msg, 1);
 	mutex_unlock(&i2c_client->write_mutex);
 
-	if (ret < 0) {
+	if (ret != 1) {
 		dbgprint(ERROR_LEVEL, "i2c_transfer write error: %d\n", ret);
-		return ret;
+		return ret < 0 ? ret : -EIO;
 	}
 	return (int)len;
 }

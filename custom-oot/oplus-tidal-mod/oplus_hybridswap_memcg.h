@@ -54,6 +54,7 @@ static struct cftype oplus_hs_cftypes[] = {
 	HS_CF("swapd_single_memcg_param", 0664), HS_CF("force_shrink_anon", 0664),
 	HS_CF("force_shrink_file", 0666), {}
 };
+static bool oplus_hs_cftypes_added;
 static void oplus_hs_memcg_init(struct proc_dir_entry *omem)
 {
 	int ret;
@@ -67,6 +68,17 @@ static void oplus_hs_memcg_init(struct proc_dir_entry *omem)
 	}
 	if (omem) proc_create_data("swappiness_para", 0664, omem, &ns_str_ops, omem_swap_para);
 	ret = cgroup_add_legacy_cftypes(&memory_cgrp_subsys, oplus_hs_cftypes);
+	oplus_hs_cftypes_added = (ret == 0);
 	pr_info("oplus_tidal_bridge: hybridswap memcg cftypes ret=%d\n", ret);
 }
-static void oplus_hs_memcg_exit(void) { if (d_nswap) proc_remove(d_nswap); }
+static void oplus_hs_memcg_exit(void)
+{
+	if (oplus_hs_cftypes_added) {
+		cgroup_rm_cftypes(oplus_hs_cftypes);
+		oplus_hs_cftypes_added = false;
+	}
+	if (d_nswap) {
+		proc_remove(d_nswap);
+		d_nswap = NULL;
+	}
+}

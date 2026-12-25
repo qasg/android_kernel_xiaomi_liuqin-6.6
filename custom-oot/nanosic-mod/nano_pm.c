@@ -17,6 +17,7 @@
 static int gpio_irq_pin = -1;
 static struct timer_list pm_timer;
 static bool pm_initialized;
+static DEFINE_MUTEX(pm_wakeup_lock);
 
 void Nanosic_PM_sleep(void)
 {
@@ -28,9 +29,14 @@ void Nanosic_PM_try_wakeup(void)
 	int level = 1;
 	int retry = 3;
 
-	if (!pm_initialized || !g_panel_status || !Nanosic_keyboard_docked())
+	if (!READ_ONCE(pm_initialized) || !g_panel_status || !Nanosic_keyboard_docked())
 		return;
 
+	mutex_lock(&pm_wakeup_lock);
+	if (!READ_ONCE(pm_initialized) || !g_panel_status || !Nanosic_keyboard_docked()) {
+		mutex_unlock(&pm_wakeup_lock);
+		return;
+	}
 	if (gpio_is_valid(gpio_irq_pin))
 		level = gpio_get_value(gpio_irq_pin);
 
@@ -48,6 +54,7 @@ void Nanosic_PM_try_wakeup(void)
 			msleep(1);
 		}
 	}
+	mutex_unlock(&pm_wakeup_lock);
 }
 
 static void Nanosic_PM_expire(struct timer_list *timer)
@@ -70,7 +77,9 @@ void Nanosic_PM_free(void)
 	if (!pm_initialized)
 		return;
 
-	pm_initialized = false;
+	WRITE_ONCE(pm_initialized, false);
+	mutex_lock(&pm_wakeup_lock);
 	del_timer_sync(&pm_timer);
+	mutex_unlock(&pm_wakeup_lock);
 	dbgprint(ALERT_LEVEL, "PM module released\n");
 }

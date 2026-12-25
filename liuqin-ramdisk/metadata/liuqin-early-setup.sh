@@ -36,18 +36,36 @@ fi
 if [ -d /vendor/etc/audio/sku_cape ] && [ -d /vendor/etc/audio/sku_taro ]; then
     mount -o bind /vendor/etc/audio/sku_cape /vendor/etc/audio/sku_taro 2>/dev/null
 fi
-# s207: Strip ghost secure_element & qtiradioconfig VINTF HALs
-strip_hal() {
-    _s="$1"; _d="$2"; _p="$3"
-    [ -f "$_s" ] && grep -qF "$_p" "$_s" 2>/dev/null || return 0
-    /system/bin/awk -v p="$_p" '/<hal[ >]/{b=$0"\n";h=1;next} h{b=b $0"\n";if(index($0,"</hal>")){if(!index(b,p))printf"%s",b;h=0;b=""};next} {print}' "$_s" > "$_d" 2>/dev/null
-    if grep -qF "</manifest>" "$_d" 2>/dev/null; then
-        chmod 0644 "$_d" 2>/dev/null; chcon u:object_r:vendor_configs_file:s0 "$_d" 2>/dev/null
-        mount -o bind "$_d" "$_s" 2>/dev/null
+# s217: Map Oplus Breeno SoundTrigger vendor_uuid onto QTI SVA in resourcemanager_waipio_mtp.xml
+# Fixes SoundTriggerHalEnforcer killing audioserver/vendor.audio-hal every 5s when Breeno voice wakeup is enabled
+rm_src=/vendor/etc/audio/sku_taro/resourcemanager_waipio_mtp.xml
+rm_dst=/dev/liuqin-resourcemanager_waipio_mtp.xml
+if [ "$dsu_vendor" = 0 ] && [ -f "$rm_src" ] && ! grep -qF "68ac2d41-e861-11e4-95ed-0002a5d5c51c" "$rm_src" 2>/dev/null; then
+    /system/bin/awk '
+        /<sound_model_config>/{b=$0"\n";in_sm=1;next}
+        in_sm{
+            b=b $0"\n"
+            if (index($0,"</sound_model_config>")) {
+                printf "%s", b
+                if (index(b,"68ab2d40-e860-11e3-95ef-0002a5d5c51c")) {
+                    c=b
+                    sub("68ab2d40-e860-11e3-95ef-0002a5d5c51c","68ac2d41-e861-11e4-95ed-0002a5d5c51c",c)
+                    printf "%s", c
+                }
+                in_sm=0; b=""
+            }
+            next
+        }
+        {print}
+    ' "$rm_src" > "$rm_dst" 2>/dev/null
+    if grep -qF "68ac2d41-e861-11e4-95ed-0002a5d5c51c" "$rm_dst" 2>/dev/null && grep -qF "</resource_manager_info>" "$rm_dst" 2>/dev/null; then
+        chmod 0644 "$rm_dst" 2>/dev/null
+        chcon u:object_r:vendor_configs_file:s0 "$rm_dst" 2>/dev/null
+        mount -o bind,ro "$rm_dst" "$rm_src" 2>/dev/null
+        [ -f /vendor/etc/audio/sku_cape/resourcemanager_waipio_mtp.xml ] && mount -o bind,ro "$rm_dst" /vendor/etc/audio/sku_cape/resourcemanager_waipio_mtp.xml 2>/dev/null
     fi
-}
-[ "$dsu_vendor" = 0 ] && strip_hal /vendor/etc/vintf/manifest_cape.xml /dev/liuqin-manifest_cape.xml android.hardware.secure_element
-strip_hal /odm/etc/vintf/manifest/network_manifest.xml /dev/liuqin-network_manifest.xml vendor.qti.hardware.radio.qtiradioconfig
+fi
+# s223: VINTF HAL stripping is already completed by liuqin-vintf-strip.sh in on init
 trace "s122 ksu bind-mounts ready"
 radio_dst=/odm/lib64_aidl/lib-virtual-modem-radio-aidl.so
 radio_src=/dev/liuqin-radio-qcom.so
@@ -142,12 +160,8 @@ if [ ! -f /metadata/liuqin-real-vold-ready ] && [ -b /dev/block/by-name/metadata
     mkdir -p /dev/liuqin-real-metadata /metadata/vold 2>/dev/null
     if ! mount -t ext4 -o rw,noatime,nosuid,nodev,discard /dev/block/by-name/metadata /dev/liuqin-real-metadata 2>/dev/null &&
        ! mount -t ext4 -o rw,noatime,nosuid,nodev /dev/block/by-name/metadata /dev/liuqin-real-metadata 2>/dev/null; then
-        # Only format metadata if partition has no recognizable filesystem (e.g. fastboot erase metadata)
-        if [ -x /system/bin/blkid ] && [ -x /system/bin/mke2fs ] &&
-           ! /system/bin/blkid /dev/block/by-name/metadata 2>/dev/null | grep -q 'TYPE='; then
-            /system/bin/mke2fs -F -t ext4 -b 4096 /dev/block/by-name/metadata >/dev/null 2>&1
-            mount -t ext4 -o rw,noatime,nosuid,nodev,discard /dev/block/by-name/metadata /dev/liuqin-real-metadata 2>/dev/null
-        fi
+        # s223: Never auto-format metadata on transient UFS/mount failure (protects FBE keys)
+        trace "real metadata mount failed; skipping destructive mke2fs"
     fi
     if grep -q ' /dev/liuqin-real-metadata ' /proc/mounts; then
         mkdir -m 0700 -p /dev/liuqin-real-metadata/vold /metadata/vold 2>/dev/null
@@ -185,8 +199,6 @@ if [ "$qp_ok" = 1 ] &&
     setprop persist.vold.dont_commit_checkpoint 0
     setprop sys.liuqin.userdata_probe 1
 fi
-/dev/liuqin-patchprop 2>/dev/null
-trace "patchprop wsa=$(getprop ro.oplus.wifi.wsa)/$(getprop ro.vendor.oplus.wifi.wsa)"
 
 trace "data_mount=$(grep ' /data ' /proc/mounts)"
 
@@ -215,7 +227,6 @@ printf '%s\n' RNDIS > "$rndis/os_desc/interface.rndis/compatible_id"
 printf '%s\n' 5162001 > "$rndis/os_desc/interface.rndis/sub_compatible_id"
 printf '%s\n' MSFT100 > /config/usb_gadget/g1/os_desc/qw_sign
 printf '%s\n' 0xcd > /config/usb_gadget/g1/os_desc/b_vendor_code
-printf '%s\n' 0x0201 > /config/usb_gadget/g1/bcdDevice
 mkdir -p /config/usb_gadget/g1/strings/0x409
 mkdir -p /config/usb_gadget/g1/configs/b.1/strings/0x409
 mkdir -p /config/usb_gadget/g1/functions/ffs.adb

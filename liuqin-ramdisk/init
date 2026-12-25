@@ -214,12 +214,12 @@ fi
 $b mount -o remount,nosuid,nodev,noexec /dev/ram0 /metadata || stop "METADATA NODEV RESTORE FAILED"
 $b umount /sys/kernel/config 2>/dev/null
 $b umount /tmp
+[ ! -w /sys/module/frpc_adsprpc/parameters/skip_adsp_release_on_shutdown ] || echo 1 >/sys/module/frpc_adsprpc/parameters/skip_adsp_release_on_shutdown 2>/dev/null
 $b umount /sys
 echo 7 >/proc/sys/kernel/printk
 echo 5 >/proc/sys/kernel/printk_ratelimit
 echo 200 >/proc/sys/kernel/printk_ratelimit_burst
 $b umount /proc
-[ ! -w /sys/module/frpc_adsprpc/parameters/skip_adsp_release_on_shutdown ] || echo 1 >/sys/module/frpc_adsprpc/parameters/skip_adsp_release_on_shutdown 2>/dev/null
 if [ -f /metadata/gsi/dsu/active ] && [ -x /bin/liuqin-dsu-fixlp ]; then
     dsu_slot=$($b cat /metadata/gsi/dsu/active 2>/dev/null)
     if [ -n "$dsu_slot" ] && [ -f "/metadata/gsi/dsu/$dsu_slot/lp_metadata" ]; then
@@ -230,4 +230,4 @@ if [ -f /metadata/gsi/dsu/booted ] && [ "$($b cat /metadata/gsi/dsu/install_stat
     $b rm -f /metadata/gsi/dsu/booted 2>/dev/null
     $b sync 2>/dev/null
 fi
-exec /init.real </dev/console >/dev/console 2>&1
+exec /init.liuqin </dev/console >/dev/console 2>&1

@@ -626,21 +626,10 @@ int btfm_slim_enable_ch(struct btfmslim *btfmslim, unsigned int id)
 	}
 	data->active = true;
 	btfmslim->feedback_ch_setting = 0;
-	dev_info(btfmslim->dev,
-		"s173 enable_ch: id=%u rx=%d port=%u ch=%u rate=%u bps=%u prot=%u prrate=0x%x pgd_la=0x%x ifd_la=0x%x ver=0x%x regs=[rev=%02x:%02x txcfg=%02x rxcfg=%02x prx0=%02x ptx0=%02x rxst0=%02x txst0=%02x]\n",
+	dev_dbg(btfmslim->dev,
+		"enable_ch: id=%u rx=%d port=%u ch=%u rate=%u bps=%u prot=%u\n",
 		id, rxport, data->ports[0], data->channels[0],
-		data->sconfig.rate, data->sconfig.bps, data->sruntime->prot,
-		data->sruntime->ports[0].ch.prrate,
-		btfmslim->slim_pgd->laddr, btfmslim->slim_ifd->laddr,
-		btpower_get_chipset_version(),
-		btfm_slim_read(btfmslim, 0x01, IFD),
-		btfm_slim_read(btfmslim, 0x02, IFD),
-		btfm_slim_read(btfmslim, 0x20, IFD),
-		btfm_slim_read(btfmslim, 0x21, IFD),
-		btfm_slim_read(btfmslim, 0x40, IFD),
-		btfm_slim_read(btfmslim, 0x50, IFD),
-		btfm_slim_read(btfmslim, 0x80, IFD),
-		btfm_slim_read(btfmslim, 0x90, IFD));
+		data->sconfig.rate, data->sconfig.bps, data->sruntime->prot);
 	return 0;
 }
 

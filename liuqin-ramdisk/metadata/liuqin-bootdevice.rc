@@ -8,6 +8,13 @@ on early-init
     setprop persist.sys.renderengine.retry 0
     setprop debug.renderengine.backend skiaglthreaded
     setprop debug.renderengine.vulkan false
+    setprop debug.hwui.renderer skiagl
+    setprop vendor.bluetooth.lhdc_codec.supported false
+    setprop persist.bluetooth.lhdc_codec.enabled false
+    setprop persist.bluetooth.a2dp.lhdc false
+    setprop persist.bluetooth.a2dp.lhdcv5 false
+    setprop persist.vendor.bluetooth.3rd.lhdcv5.support false
+    setprop persist.vendor.qcom.bluetooth.a2dp_offload_cap sbc-aptx-aptxtws-aptxhd-aac-ldac-aptxadaptiver2
     setprop vendor.gralloc.disable_ubwc 0
 
 on property:ro.persistent_properties.ready=true
@@ -159,19 +166,6 @@ on early-fs
 on post-fs
     chown media audio /sys/kernel/snd_card/card_state
     chown media audio /sys/kernel/aud_dev/state
-    setprop debug.sf.disable_client_composition_cache 0
-    setprop debug.sf.predict_hwc_composition_strategy 0
-    setprop debug.sf.enable_gl_backpressure 0
-    setprop debug.sf.early.app.duration 11000000
-    setprop debug.sf.early.sf.duration 6500000
-    setprop debug.sf.earlyGl.app.duration 11000000
-    setprop debug.sf.earlyGl.sf.duration 9500000
-    setprop debug.sf.late.app.duration 11000000
-    setprop debug.sf.late.sf.duration 6500000
-    setprop debug.sf.set_idle_timer_ms 6000
-    setprop log.tag.OplusAudioxEffect_AIDL W
-    setprop log.tag.SurfaceFlinger W
-    setprop log.tag.bt_device_interop W
 
 service liuqin_vndk33 /system/bin/sh /metadata/liuqin-vndk33.sh
     user root
@@ -180,34 +174,18 @@ service liuqin_vndk33 /system/bin/sh /metadata/liuqin-vndk33.sh
     disabled
     oneshot
 
-on property:apexd.status=activated
-    exec_start liuqin_vndk33
-
 on property:apexd.status=ready
-    exec_start liuqin_vndk33
-
-on property:apex.all.ready=true
-    exec_start liuqin_vndk33
-
-on boot
     exec_start liuqin_vndk33
 
 on post-fs-data
     setprop debug.sf.enable_hwc_vds 0
     exec_start liuqin_vndk33
-    rm /cache/recovery/opex_update
-    rm /data/cache/recovery/opex_update
     exec u:r:ksu:s0 root root -- /system/bin/rm -f /cache/recovery/opex_update /data/cache/recovery/opex_update
     copy /metadata/patchprop /dev/liuqin-patchprop
     chmod 0755 /dev/liuqin-patchprop
     exec u:r:ksu:s0 root root -- /system/bin/sh -c "/system/bin/chcon u:object_r:system_file:s0 /dev/liuqin-patchprop"
     exec_start liuqin_patchprop
     exec_start liuqin_qcom_props
-    chown bluetooth system /dev/ttyHS0
-    chmod 0660 /dev/ttyHS0
-    chown bluetooth net_bt /sys/class/rfkill/rfkill0/state
-    chown bluetooth net_bt /sys/class/rfkill/rfkill0/type
-    start installd
 
 service liuqin_mount_deadline /system/bin/sh /metadata/liuqin-mount-deadline.sh
     user root
@@ -246,24 +224,18 @@ on early-boot
     setprop debug.sf.earlyGl.sf.duration 9500000
     setprop debug.sf.late.app.duration 11000000
     setprop debug.sf.late.sf.duration 6500000
-    setprop debug.sf.set_idle_timer_ms 6000
+    setprop debug.sf.set_idle_timer_ms 3000
     setprop log.tag.OplusAudioxEffect_AIDL W
     setprop log.tag.SurfaceFlinger W
     setprop log.tag.bt_device_interop W
     setprop debug.liuqin.camera.ready 0
     chown system system /sys/class/backlight/panel0-backlight/brightness
-    exec u:r:ksu:s0 root root -- /system/bin/rm -f /cache/recovery/opex_update /data/cache/recovery/opex_update
     exec_start liuqin_patchprop
     exec_start liuqin_qcom_props
     exec_start liuqin_seed_sensors
     start liuqin_start_slpi
-    chown bluetooth system /dev/ttyHS0
-    chmod 0660 /dev/ttyHS0
-    start installd
 
 on boot
-    exec u:r:ksu:s0 root root -- /system/bin/rm -f /cache/recovery/opex_update /data/cache/recovery/opex_update
-    exec_start liuqin_patchprop
     stop vendor.camera-provider-2-7
     write /dev/cpuset/audio-app/cpus 1-2
     write /sys/block/sda/queue/scheduler mq-deadline
@@ -349,16 +321,9 @@ on property:sys.oplus.nandswap.init=true
 on property:init.svc.init.oplus.nandswap.sh=stopped
     start liuqin_ram_expansion
 
-service liuqin_live_kmsg /system/bin/sh /metadata/liuqin-live-kmsg.sh
-    user root
-    group root log
-    seclabel u:r:ksu:s0
-    disabled
-    oneshot
 
 # s204: Keep RenderEngine blur cache, predict_hwc=0, and responsive GPU wakeup across blur levels
 on property:persist.sys.liuqin.blur_level=low
     setprop debug.renderengine.blur_cache 1
     setprop debug.sf.predict_hwc_composition_strategy 0
 
-on property:sys.boot_completed=1 && property:persist.sys.liuqin.blur_level=*
