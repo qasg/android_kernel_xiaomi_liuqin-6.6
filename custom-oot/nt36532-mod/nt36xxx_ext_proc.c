@@ -881,7 +881,10 @@ void nvt_extra_proc_deinit(void);
 
 int32_t nvt_extra_proc_init(void)
 {
-	remove_proc_entry(NVT_FW_VERSION, NULL);
+	if (NVT_proc_fw_version_entry != NULL) {
+		remove_proc_entry(NVT_FW_VERSION, NULL);
+		NVT_proc_fw_version_entry = NULL;
+	}
 	NVT_proc_fw_version_entry = proc_create(NVT_FW_VERSION, 0444, NULL,&nvt_fw_version_fops);
 	if (NVT_proc_fw_version_entry == NULL) {
 		NVT_ERR("create proc/%s Failed!\n", NVT_FW_VERSION);
@@ -890,7 +893,10 @@ int32_t nvt_extra_proc_init(void)
 		NVT_LOG("create proc/%s Succeeded!\n", NVT_FW_VERSION);
 	}
 
-	remove_proc_entry(NVT_BASELINE, NULL);
+	if (NVT_proc_baseline_entry != NULL) {
+		remove_proc_entry(NVT_BASELINE, NULL);
+		NVT_proc_baseline_entry = NULL;
+	}
 	NVT_proc_baseline_entry = proc_create(NVT_BASELINE, 0444, NULL, &nvt_baseline_fops);
 	if (NVT_proc_baseline_entry == NULL) {
 		NVT_ERR("create proc/%s Failed!\n", NVT_BASELINE);
@@ -898,7 +904,10 @@ int32_t nvt_extra_proc_init(void)
 		return -ENOMEM;
 	}
 
-	remove_proc_entry(NVT_RAW, NULL);
+	if (NVT_proc_raw_entry != NULL) {
+		remove_proc_entry(NVT_RAW, NULL);
+		NVT_proc_raw_entry = NULL;
+	}
 	NVT_proc_raw_entry = proc_create(NVT_RAW, 0444, NULL, &nvt_raw_fops);
 	if (NVT_proc_raw_entry == NULL) {
 		NVT_ERR("create proc/%s Failed!\n", NVT_RAW);
@@ -906,7 +915,10 @@ int32_t nvt_extra_proc_init(void)
 		return -ENOMEM;
 	}
 
-	remove_proc_entry(NVT_DIFF, NULL);
+	if (NVT_proc_diff_entry != NULL) {
+		remove_proc_entry(NVT_DIFF, NULL);
+		NVT_proc_diff_entry = NULL;
+	}
 	NVT_proc_diff_entry = proc_create(NVT_DIFF, 0444, NULL, &nvt_diff_fops);
 	if (NVT_proc_diff_entry == NULL) {
 		NVT_ERR("create proc/%s Failed!\n", NVT_DIFF);
@@ -915,7 +927,10 @@ int32_t nvt_extra_proc_init(void)
 	}
 
 	if (ts->pen_support) {
-		remove_proc_entry(NVT_PEN_DIFF, NULL);
+		if (NVT_proc_pen_diff_entry != NULL) {
+			remove_proc_entry(NVT_PEN_DIFF, NULL);
+			NVT_proc_pen_diff_entry = NULL;
+		}
 		NVT_proc_pen_diff_entry = proc_create(NVT_PEN_DIFF, 0444, NULL, &nvt_pen_diff_fops);
 		if (NVT_proc_pen_diff_entry == NULL) {
 			NVT_ERR("create proc/%s Failed!\n", NVT_PEN_DIFF);
@@ -924,7 +939,10 @@ int32_t nvt_extra_proc_init(void)
 		}
 	}
 
-	remove_proc_entry(NVT_XIAOMI_LOCKDOWN_INFO, NULL);
+	if (NVT_proc_xiaomi_lockdown_info_entry != NULL) {
+		remove_proc_entry(NVT_XIAOMI_LOCKDOWN_INFO, NULL);
+		NVT_proc_xiaomi_lockdown_info_entry = NULL;
+	}
 	NVT_proc_xiaomi_lockdown_info_entry = proc_create(NVT_XIAOMI_LOCKDOWN_INFO, 0444, NULL, &nvt_xiaomi_lockdown_info_fops);
 	if (NVT_proc_xiaomi_lockdown_info_entry == NULL) {
 		NVT_ERR("create proc/%s Failed!\n", NVT_XIAOMI_LOCKDOWN_INFO);
