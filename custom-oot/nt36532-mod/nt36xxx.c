@@ -157,6 +157,7 @@ extern void dsi_panel_doubleclick_enable(bool on);
 extern void dsi_panel_register_dt2w_cb(void (*cb)(void));
 static void nvt_dt2w_enter_cb(void);
 static bool nvt_irq_wake_armed;
+static bool nvt_pm_irq_wake_armed;
 static inline void touch_irq_boost(void) { }
 static inline void lpm_disable_for_dev(bool on, char event_dev) { }
 
@@ -4904,7 +4905,8 @@ static int32_t __maybe_unused nvt_ts_suspend(struct device *dev)
 		buf[0] = EVENT_MAP_HOST_CMD;
 		buf[1] = 0x13;
 		wr_rc = CTP_SPI_WRITE(ts->client, buf, 2);
-		if (!nvt_irq_wake_armed) { enable_irq_wake(ts->client->irq); nvt_irq_wake_armed = true; }
+		if (!nvt_irq_wake_armed && enable_irq_wake(ts->client->irq) == 0)
+			nvt_irq_wake_armed = true;
 		enable = (ts->db_wakeup & 0x02);
 		memset(buf, 0, sizeof(buf));
 		buf[0] = EVENT_MAP_HOST_CMD;
@@ -5118,9 +5120,10 @@ MODULE_DEVICE_TABLE(of, nvt_match_table);
 static int nvt_pm_suspend(struct device *dev)
 {
 	NVT_LOG("system enters into pm_suspend");
-	if (device_may_wakeup(dev) && ts->db_wakeup) {
+	if (device_may_wakeup(dev) && ts->db_wakeup && !nvt_pm_irq_wake_armed) {
 		NVT_LOG("enable touch irq wake\n");
-		enable_irq_wake(ts->client->irq);
+		if (enable_irq_wake(ts->client->irq) == 0)
+			nvt_pm_irq_wake_armed = true;
 	}
 	ts->dev_pm_suspend = true;
 	reinit_completion(&ts->dev_pm_suspend_completion);
@@ -5131,9 +5134,10 @@ static int nvt_pm_suspend(struct device *dev)
 static int nvt_pm_resume(struct device *dev)
 {
 	NVT_LOG("system resume from pm_suspend");
-	if (device_may_wakeup(dev) && ts->db_wakeup) {
+	if (nvt_pm_irq_wake_armed) {
 		NVT_LOG("disable touch irq wake\n");
 		disable_irq_wake(ts->client->irq);
+		nvt_pm_irq_wake_armed = false;
 	}
 	ts->dev_pm_suspend = false;
 	complete(&ts->dev_pm_suspend_completion);

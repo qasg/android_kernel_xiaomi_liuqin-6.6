@@ -3243,7 +3243,7 @@ static int battery_chg_probe(struct platform_device *pdev)
 	INIT_DELAYED_WORK(&bcdev->xm_prop_change_work, generate_xm_charge_uvent);
 	INIT_DELAYED_WORK(&bcdev->charger_debug_info_print_work, xm_charger_debug_info_print_work);
 #if defined(CONFIG_BQ_FG_UPDATE)
-	INIT_DELAYED_WORK(&bcdev->batt_update_work, xm_batt_update_work);
+	INIT_DEFERRABLE_WORK(&bcdev->batt_update_work, xm_batt_update_work);
 #endif
 	atomic_set(&bcdev->state, PMIC_GLINK_STATE_UP);
 	bcdev->dev = dev;
