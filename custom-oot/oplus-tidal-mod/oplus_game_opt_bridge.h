@@ -9,48 +9,96 @@ static int gamt_state = 0;
 
 static void clear_all_game_boosts(void)
 {
-	struct tidal_entry *e, *to_free[32];
-	struct hlist_node *tmp;
-	pid_t rs[32]; u32 nm[32];
-	int n = 0, nf = 0, bkt, i; unsigned long fl;
-	spin_lock_irqsave(&tidal_lock, fl);
-	hash_for_each_safe(tidal_ht, bkt, tmp, e, node) {
-		if (e->game_boost > 0) {
-			e->game_boost = 0;
-			if (n < 32) {
-				u32 v = compute_uclamp_min(e);
-				if (v != e->applied_min) { e->applied_min = v; rs[n] = e->tid; nm[n] = v; n++; }
-			}
-			if (nf < 32 && !e->ux_state && !e->im_flag &&
-			    !e->binder_ux && !e->qos_level && !e->game_boost) {
-				hash_del(&e->node);
-				atomic_dec(&tracked_cnt);
-				to_free[nf++] = e;
+	struct restore_item batch[SWEEP_BATCH];
+	struct tidal_entry *free_batch[SWEEP_BATCH];
+	int n_apply, n_free, bkt, i;
+	unsigned long fl, now;
+	bool more;
+
+	do {
+		n_apply = 0;
+		n_free = 0;
+		more = false;
+		now = jiffies;
+		spin_lock_irqsave(&tidal_lock, fl);
+		{
+			struct tidal_entry *e;
+			struct hlist_node *tmp;
+			hash_for_each_safe(tidal_ht, bkt, tmp, e, node) {
+				if (e->game_boost > 0) {
+					u32 nmin, base_orig, want;
+					bool rest;
+					e->game_boost = 0;
+					e->game_expire = 0;
+					nmin = compute_uclamp_min_locked(e, now);
+					base_orig = e->orig_user_defined ? e->orig_umin : 0;
+					want = (nmin > 0) ? max_t(u32, nmin, base_orig) : base_orig;
+					rest = (nmin == 0);
+					if (e->boosted && (rest || want != e->applied_min)) {
+						if (n_apply < SWEEP_BATCH) {
+							batch[n_apply].tid = e->tid;
+							batch[n_apply].start_boottime = e->start_boottime;
+							batch[n_apply].target_umin = want;
+							batch[n_apply].is_restore = rest;
+							n_apply++;
+							e->applied_min = want;
+							e->boosted = !rest;
+						} else {
+							more = true;
+						}
+					}
+					if (entry_is_idle_locked(e) && !e->boosted) {
+						if (n_free < SWEEP_BATCH) {
+							hash_del(&e->node);
+							atomic_dec(&tracked_cnt);
+							free_batch[n_free++] = e;
+						} else {
+							more = true;
+						}
+					}
+				}
 			}
 		}
-	}
-	spin_unlock_irqrestore(&tidal_lock, fl);
-	for (i = 0; i < nf; i++) kfree(to_free[i]);
-	for (i = 0; i < n; i++) apply_task_uclamp(rs[i], nm[i], 1024);
+		spin_unlock_irqrestore(&tidal_lock, fl);
+		for (i = 0; i < n_free; i++) kfree(free_batch[i]);
+		for (i = 0; i < n_apply; i++) execute_restore_item(&batch[i]);
+	} while (more);
 }
-static void game_decay_fn(struct work_struct *w) { clear_all_game_boosts(); game_render_tid = 0; }
-static DECLARE_DELAYED_WORK(game_decay_work, game_decay_fn);
+
+static void refresh_game_boost_expiry(unsigned long ms)
+{
+	unsigned long fl, now = jiffies, exp = now + msecs_to_jiffies(ms);
+	struct tidal_entry *e;
+	int bkt;
+	bool any = false;
+
+	spin_lock_irqsave(&tidal_lock, fl);
+	hash_for_each(tidal_ht, bkt, e, node) {
+		if (e->game_boost > 0) {
+			e->game_expire = exp;
+			any = true;
+		}
+	}
+	if (any)
+		schedule_sweep_locked(exp, now);
+	spin_unlock_irqrestore(&tidal_lock, fl);
+}
 
 static void set_game_render_tid(pid_t pid, pid_t tid, int lv)
 {
 	if (pid > 0) game_pid = pid;
 	if (tid > 0) {
 		if (lv >= 2 && game_render_tid > 0 && game_render_tid != tid)
-			update_tid_state(game_render_tid, 4, 0);
+			update_game_tid_state(game_render_tid, 0, 0);
 		if (lv >= 2) game_render_tid = tid;
-		update_tid_state(tid, 4, lv);
+		update_game_tid_state(tid, lv, 3000);
 		atomic64_inc(&stat_game_render);
-		mod_delayed_work(system_wq, &game_decay_work, msecs_to_jiffies(3000));
 	} else {
 		clear_all_game_boosts();
 		game_render_tid = 0;
 	}
 }
+
 struct hfs_ctrl_hdr { s32 type, pad, pid, tid; };
 static long gopt_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 {
@@ -61,7 +109,7 @@ static long gopt_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		else if (h.type == 10) set_game_render_tid(h.pid, h.tid, 1);
 		else if (h.type == 11 && h.pid > 0) set_game_render_tid(h.pid, h.pid, 1);
 		else if (h.pid > 0 || game_render_tid > 0)
-			mod_delayed_work(system_wq, &game_decay_work, msecs_to_jiffies(3000));
+			refresh_game_boost_expiry(3000);
 	}
 	return 0;
 }

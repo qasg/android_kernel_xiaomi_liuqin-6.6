@@ -9,12 +9,12 @@ on early-init
     setprop debug.renderengine.backend skiaglthreaded
     setprop debug.renderengine.vulkan false
     setprop debug.hwui.renderer skiagl
-    setprop vendor.bluetooth.lhdc_codec.supported false
-    setprop persist.bluetooth.lhdc_codec.enabled false
-    setprop persist.bluetooth.a2dp.lhdc false
-    setprop persist.bluetooth.a2dp.lhdcv5 false
-    setprop persist.vendor.bluetooth.3rd.lhdcv5.support false
-    setprop persist.vendor.qcom.bluetooth.a2dp_offload_cap sbc-aptx-aptxtws-aptxhd-aac-ldac-aptxadaptiver2
+    setprop vendor.bluetooth.lhdc_codec.supported true
+    setprop persist.bluetooth.lhdc_codec.enabled true
+    setprop persist.bluetooth.a2dp.lhdc true
+    setprop persist.bluetooth.a2dp.lhdcv5 true
+    setprop persist.vendor.bluetooth.3rd.lhdcv5.support true
+    setprop persist.vendor.qcom.bluetooth.a2dp_offload_cap sbc-aptx-aptxtws-aptxhd-aac-ldac-aptxadaptiver2-lhdcv5
     setprop vendor.gralloc.disable_ubwc 0
 
 on property:ro.persistent_properties.ready=true
@@ -327,3 +327,43 @@ on property:persist.sys.liuqin.blur_level=low
     setprop debug.renderengine.blur_cache 1
     setprop debug.sf.predict_hwc_composition_strategy 0
 
+
+# s228: Event-driven ZRAM cold-page ZSTD recompression (no polling / no alarmtimer)
+service liuqin_zram_recomp /system/bin/sh /metadata/liuqin-zram-recomp.sh
+    user root
+    group root system
+    seclabel u:r:ksu:s0
+    disabled
+    oneshot
+
+on property:persist.sys.liuqin.zram_recomp=force
+    start liuqin_zram_recomp
+
+# s231: Apply proven P1-R2 memory/F2FS/UFS tunables after kswapd_profile & nandswap (oneshot, zero polling)
+service liuqin_p1_tune /system/bin/sh /metadata/liuqin-p1-tune.sh
+    user root
+    group root system
+    seclabel u:r:ksu:s0
+    disabled
+    oneshot
+
+on property:sys.boot_completed=1
+    start liuqin_p1_tune
+
+on property:init.svc.oplus_kswapd_profile=stopped
+    start liuqin_p1_tune
+
+on property:init.svc.init.oplus.nandswap.sh=stopped
+    start liuqin_p1_tune
+
+
+# s236: Cut IPS backlight right after rbootanim part0 fades out (eliminates busy-shutdown gray screen)
+service liuqin_rboot_bl /system/bin/sh /metadata/liuqin-rboot-bl.sh
+    user root
+    group root system graphics
+    seclabel u:r:ksu:s0
+    disabled
+    oneshot
+
+on property:init.svc.rbootanim=running
+    start liuqin_rboot_bl

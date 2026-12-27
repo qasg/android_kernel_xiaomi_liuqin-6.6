@@ -12,6 +12,17 @@ echo 300000 > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/nu
 # Sync ZRAM dynamically with ColorOS Settings RAM Expansion switch & size
 /system/bin/sh /metadata/liuqin-ram-expansion.sh >/dev/null 2>&1
 
+# s227: Expand SELinux AVC cache threshold (512 -> 4096) to cut AVC miss/reclaim overhead
+echo 4096 > /sys/fs/selinux/avc/cache_threshold 2>/dev/null
+
+# s227: One-time reset of legacy stuck boot_monitor.mode left over from volatile /metadata/boot_monitor
+if [ -d /metadata/boot_monitor ] && [ ! -f /metadata/boot_monitor/.s227_migrated ]; then
+    if [ "$(getprop persist.sys.boot_monitor.mode)" = "opex_incremental_disable" ]; then
+        setprop persist.sys.boot_monitor.mode normal 2>/dev/null
+    fi
+    : > /metadata/boot_monitor/.s227_migrated 2>/dev/null
+fi
+
 # Enable MGLRU and balanced VM reclaim
 echo y > /sys/kernel/mm/lru_gen/enabled 2>/dev/null
 echo 2000 > /sys/kernel/mm/lru_gen/min_ttl_ms 2>/dev/null

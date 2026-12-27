@@ -67,17 +67,7 @@ if [ "$dsu_vendor" = 0 ] && [ -f "$rm_src" ] && ! grep -qF "68ac2d41-e861-11e4-9
 fi
 # s223: VINTF HAL stripping is already completed by liuqin-vintf-strip.sh in on init
 trace "s122 ksu bind-mounts ready"
-radio_dst=/odm/lib64_aidl/lib-virtual-modem-radio-aidl.so
-radio_src=/dev/liuqin-radio-qcom.so
-if [ -f "$radio_dst" ] &&
-    cp /metadata/liuqin-radio-qcom.so "$radio_src" &&
-    chmod 0644 "$radio_src" &&
-    chcon u:object_r:vendor_file:s0 "$radio_src" &&
-    mount -o bind "$radio_src" "$radio_dst"; then
-    trace "virtual RIL Qualcomm fallback mounted"
-else
-    trace "virtual RIL fallback mount failed"
-fi
+# s235: lib-virtual-modem-radio-aidl.so is solidified natively in odm_a; do not shadow it
 slot=$(getprop ro.boot.slot_suffix)
 case "$slot" in
     _a|_b)
@@ -154,7 +144,7 @@ if [ -c /dev/ufs-bsg0 ]; then
         fi
     fi
 fi
-[ "$(getprop persist.sys.boot_monitor.mode)" != "normal" ] && setprop persist.sys.boot_monitor.mode normal
+# s227: Persist /metadata/opex & /metadata/boot_monitor on real metadata partition (fixes boot optimizing-apps loop)
 if [ ! -f /metadata/liuqin-real-vold-ready ] && [ -b /dev/block/by-name/metadata ]; then
     /system/bin/e2fsck -p /dev/block/by-name/metadata >/dev/null 2>&1
     mkdir -p /dev/liuqin-real-metadata /metadata/vold 2>/dev/null
@@ -176,6 +166,22 @@ if [ ! -f /metadata/liuqin-real-vold-ready ] && [ -b /dev/block/by-name/metadata
                     /system/bin/restorecon -R /metadata/gsi 2>/dev/null
                 fi
             fi
+            if [ ! -f /metadata/liuqin-real-opex-ready ]; then
+                mkdir -m 0700 -p /dev/liuqin-real-metadata/opex /metadata/opex 2>/dev/null
+                chown 0:1000 /dev/liuqin-real-metadata/opex /metadata/opex 2>/dev/null
+                if mount -o bind /dev/liuqin-real-metadata/opex /metadata/opex 2>/dev/null; then
+                    : > /metadata/liuqin-real-opex-ready
+                    /system/bin/restorecon -R /metadata/opex 2>/dev/null
+                fi
+            fi
+            if [ ! -f /metadata/liuqin-real-bootmon-ready ]; then
+                mkdir -m 0770 -p /dev/liuqin-real-metadata/boot_monitor /metadata/boot_monitor 2>/dev/null
+                chown 1000:1000 /dev/liuqin-real-metadata/boot_monitor /metadata/boot_monitor 2>/dev/null
+                if mount -o bind /dev/liuqin-real-metadata/boot_monitor /metadata/boot_monitor 2>/dev/null; then
+                    : > /metadata/liuqin-real-bootmon-ready
+                    /system/bin/restorecon -R /metadata/boot_monitor 2>/dev/null
+                fi
+            fi
             : > /metadata/liuqin-real-vold-ready
         fi
         umount /dev/liuqin-real-metadata 2>/dev/null
@@ -184,8 +190,9 @@ if [ ! -f /metadata/liuqin-real-vold-ready ] && [ -b /dev/block/by-name/metadata
 fi
 if [ -f /metadata/liuqin-real-vold-ready ]; then
     chmod 0700 /metadata/vold 2>/dev/null
-    /system/bin/restorecon -R /metadata/vold /metadata/password_slots 2>/dev/null
+    /system/bin/restorecon -R /metadata/vold /metadata/password_slots /metadata/opex /metadata/boot_monitor 2>/dev/null
 fi
+[ -w /sys/fs/selinux/avc/cache_threshold ] && echo 4096 > /sys/fs/selinux/avc/cache_threshold 2>/dev/null
 meta_dev=$(readlink -f /dev/block/by-name/metadata 2>/dev/null)
 data_dev=$(readlink -f /dev/block/by-name/userdata 2>/dev/null)
 qp_ok=1
@@ -234,9 +241,9 @@ mkdir -p /config/usb_gadget/g1/functions/mtp.gs0
 mkdir -p /config/usb_gadget/g1/functions/ptp.gs1
 echo 0x2717 > /config/usb_gadget/g1/idVendor 2>/dev/null
 echo 0x4ee7 > /config/usb_gadget/g1/idProduct 2>/dev/null
-echo 0x0210 > /config/usb_gadget/g1/bcdUSB 2>/dev/null
+echo 0x0320 > /config/usb_gadget/g1/bcdUSB 2>/dev/null
 echo 0x0100 > /config/usb_gadget/g1/bcdDevice 2>/dev/null
-echo high-speed > /config/usb_gadget/g1/max_speed 2>/dev/null
+echo super-speed > /config/usb_gadget/g1/max_speed 2>/dev/null
 serial=$(getprop ro.boot.serialno); [ -n "$serial" ] && echo "$serial" > /config/usb_gadget/g1/strings/0x409/serialnumber 2>/dev/null
 echo Xiaomi > /config/usb_gadget/g1/strings/0x409/manufacturer 2>/dev/null
 echo liuqin > /config/usb_gadget/g1/strings/0x409/product 2>/dev/null

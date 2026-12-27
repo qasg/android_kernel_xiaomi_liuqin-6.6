@@ -617,31 +617,42 @@ static int __kprobes do_page_fault(unsigned long far, unsigned long esr,
 	if (!(mm_flags & FAULT_FLAG_USER))
 		goto lock_mmap;
 
-	vma = lock_vma_under_rcu(mm, addr);
-	if (!vma)
-		goto lock_mmap;
+	{
+		bool vma_retried = false;
 
-	if (!(vma->vm_flags & vm_flags)) {
-		vma_end_read(vma);
-		goto lock_mmap;
-	}
-	fault = handle_mm_fault(vma, addr, mm_flags | FAULT_FLAG_VMA_LOCK, regs);
-	if (!(fault & (VM_FAULT_RETRY | VM_FAULT_COMPLETED)))
-		vma_end_read(vma);
+retry_vma:
+		vma = lock_vma_under_rcu(mm, addr);
+		if (!vma)
+			goto lock_mmap;
 
-	if (!(fault & VM_FAULT_RETRY)) {
-		count_vm_vma_lock_event(VMA_LOCK_SUCCESS);
-		goto done;
-	}
-	count_vm_vma_lock_event(VMA_LOCK_RETRY);
-	if (fault & VM_FAULT_MAJOR)
-		mm_flags |= FAULT_FLAG_TRIED;
+		if (!(vma->vm_flags & vm_flags)) {
+			vma_end_read(vma);
+			goto lock_mmap;
+		}
+		fault = handle_mm_fault(vma, addr, mm_flags | FAULT_FLAG_VMA_LOCK, regs);
+		if (!(fault & (VM_FAULT_RETRY | VM_FAULT_COMPLETED)))
+			vma_end_read(vma);
 
-	/* Quick path to respond to signals */
-	if (fault_signal_pending(fault, regs)) {
-		if (!user_mode(regs))
-			goto no_context;
-		return 0;
+		if (!(fault & VM_FAULT_RETRY)) {
+			count_vm_vma_lock_event(VMA_LOCK_SUCCESS);
+			goto done;
+		}
+		count_vm_vma_lock_event(VMA_LOCK_RETRY);
+		if (fault & VM_FAULT_MAJOR)
+			mm_flags |= FAULT_FLAG_TRIED;
+
+		/* Quick path to respond to signals */
+		if (fault_signal_pending(fault, regs)) {
+			if (!user_mode(regs))
+				goto no_context;
+			return 0;
+		}
+
+		/* s231: Retry once under Per-VMA lock after major fault I/O completion before taking mmap_lock */
+		if ((fault & VM_FAULT_MAJOR) && !vma_retried) {
+			vma_retried = true;
+			goto retry_vma;
+		}
 	}
 lock_mmap:
 

@@ -16,16 +16,16 @@ if [ -x "$prop_tool" ]; then
     # s208: Global smoothness props (applied before zygote & surfaceflinger start on boot)
     "$prop_tool" -n ro.surface_flinger.set_touch_timer_ms 1800
     "$prop_tool" -n ro.surface_flinger.set_idle_timer_ms 3000
-    # s221: Disable broken Oplus LHDC V5/V3 software encoder (tx lhdc packet is not allowed)
-    "$prop_tool" -n vendor.bluetooth.lhdc_codec.supported false
-    "$prop_tool" -n persist.bluetooth.lhdc_codec.enabled false
-    "$prop_tool" -n persist.bluetooth.a2dp.lhdc false
-    "$prop_tool" -n persist.bluetooth.a2dp.lhdcv5 false
-    "$prop_tool" -n persist.vendor.bluetooth.3rd.lhdcv5.support false
-    "$prop_tool" -n ro.oplus.audio.split_lhdcv3_lhdcv5 false
-    "$prop_tool" -n ro.oplus.audio.support.lhdc_2p5 false
-    "$prop_tool" -n ro.oplus.audio.support.LHDC_RING false
-    "$prop_tool" -n persist.vendor.qcom.bluetooth.a2dp_offload_cap sbc-aptx-aptxtws-aptxhd-aac-ldac-aptxadaptiver2
+    # s232: Restore stock ColorOS LHDC V5/V3 192kHz support (bt_lhdc_192.xml + bt_aidl_192.so + stock props)
+    "$prop_tool" -n vendor.bluetooth.lhdc_codec.supported true
+    "$prop_tool" -n persist.bluetooth.lhdc_codec.enabled true
+    "$prop_tool" -n persist.bluetooth.a2dp.lhdc true
+    "$prop_tool" -n persist.bluetooth.a2dp.lhdcv5 true
+    "$prop_tool" -n persist.vendor.bluetooth.3rd.lhdcv5.support true
+    "$prop_tool" -n ro.oplus.audio.split_lhdcv3_lhdcv5 true
+    "$prop_tool" -n ro.oplus.audio.support.lhdc_2p5 true
+    "$prop_tool" -n ro.oplus.audio.support.LHDC_RING true
+    "$prop_tool" -n persist.vendor.qcom.bluetooth.a2dp_offload_cap sbc-aptx-aptxtws-aptxhd-aac-ldac-aptxadaptiver2-lhdcv5
     "$prop_tool" -n dalvik.vm.usap_pool_enabled true
     "$prop_tool" -n persist.device_config.runtime_native.usap_pool_enabled true
     "$prop_tool" -n ro.hwui.texture_cache_size 128

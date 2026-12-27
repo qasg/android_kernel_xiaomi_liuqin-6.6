@@ -2,6 +2,7 @@
 trace() { :; }
 apply_interactive_policy() {
     [ "$(getprop sys.boot_completed)" = 1 ] || return 0
+    echo 4096 > /sys/fs/selinux/avc/cache_threshold 2>/dev/null
 
     # 1. Keep Qualcomm LPM deep idle (C4 + Cluster D0/D1 rail-pc) & 300 MHz Silver floor
     echo 0 > /sys/devices/system/cpu/qcom_lpm/parameters/sleep_disabled 2>/dev/null
@@ -99,7 +100,6 @@ apply_interactive_policy() {
     echo 150 > /proc/sys/vm/watermark_scale_factor 2>/dev/null
     echo 49152 > /proc/sys/vm/min_free_kbytes 2>/dev/null
     echo 50 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null
-    echo 60 > /proc/sys/vm/swappiness 2>/dev/null
     for mf in /dev/memcg/memory.swappiness /dev/memcg/apps/memory.swappiness /dev/memcg/system/memory.swappiness; do
         [ -w "$mf" ] && echo 60 > "$mf" 2>/dev/null
     done
@@ -216,7 +216,6 @@ pin_once
 if [ "${1:-}" = "watch" ]; then
     sleep 5
     pin_once
-    echo 60 > /proc/sys/vm/swappiness 2>/dev/null
     # s221/s223: Run one-shot appops/pm/device_config policy once (instead of 10x inside pin_once)
     appops set com.oplus.ovoicemanager.wakeup RECORD_AUDIO_HOTWORD deny 2>/dev/null
     # s208: Restore sane max_cached_processes=32 (prevents 12GB RAM exhaustion during rapid app switching)
@@ -235,5 +234,4 @@ if [ "${1:-}" = "watch" ]; then
         sleep "$delay"
         pin_once
     done
-    echo 60 > /proc/sys/vm/swappiness 2>/dev/null
 fi

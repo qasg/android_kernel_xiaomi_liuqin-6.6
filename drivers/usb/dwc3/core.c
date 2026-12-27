@@ -871,7 +871,12 @@ static int dwc3_phy_init(struct dwc3 *dwc)
 	int ret;
 
 	usb_phy_init(dwc->usb2_phy);
-	usb_phy_init(dwc->usb3_phy);
+	ret = usb_phy_init(dwc->usb3_phy);
+	if (ret < 0 && dwc->maximum_speed >= USB_SPEED_SUPER) {
+		dev_err(dwc->dev, "liuqin: usb3_phy init failed (%d), falling back to USB2 high-speed\n", ret);
+		dwc->maximum_speed = USB_SPEED_HIGH;
+		dwc->dis_metastability_quirk = true;
+	}
 
 	ret = phy_init(dwc->usb2_generic_phy);
 	if (ret < 0)
@@ -1921,27 +1926,29 @@ static void dwc3_check_params(struct dwc3 *dwc)
 	}
 
 	/*
-	 * LIUQIN bring-up: this port has no functional USB3 QMP PHY yet (the
-	 * glue falls back to a nop phy), so never advertise SuperSpeed. With SS
-	 * enabled the host negotiates SS, the link comes up on a dead pipe and
-	 * enumeration stops before SET_CONFIGURATION - which looks exactly like
-	 * "gadget started, speed UNKNOWN, no adb" on the status board.
+	 * s233: Unlock USB 3.0 Gen1 (5Gbps) only when the parent glue explicitly
+	 * opts in via DT ("xiaomi,liuqin-usb3-gen1") AND a real (non-nop) USB3 QMP
+	 * PHY is attached and initialized. Otherwise preserve the safe USB2 path.
 	 */
-	if (dwc->maximum_speed > USB_SPEED_HIGH) {
-		dev_err(dev, "liuqin: clamping maximum_speed %d to high-speed\n",
-			dwc->maximum_speed);
-		dwc->maximum_speed = USB_SPEED_HIGH;
+	if (dev->parent && dev->parent->of_node &&
+	    of_property_read_bool(dev->parent->of_node, "xiaomi,liuqin-usb3-gen1") &&
+	    dwc->usb3_phy &&
+	    (!dwc->usb3_phy->dev || !dwc->usb3_phy->dev->of_node ||
+	     !of_device_is_compatible(dwc->usb3_phy->dev->of_node, "usb-nop-xceiv")) &&
+	    dwc->maximum_speed >= USB_SPEED_SUPER) {
+		if (dwc->maximum_speed > USB_SPEED_SUPER)
+			dwc->maximum_speed = USB_SPEED_SUPER;
+		dev_info(dev, "liuqin-s233: USB3 Gen1 enabled (max_speed=%d, dis_metastability=%d)\n",
+			 dwc->maximum_speed, dwc->dis_metastability_quirk);
+	} else {
+		if (dwc->maximum_speed > USB_SPEED_HIGH) {
+			dev_err(dev, "liuqin: clamping maximum_speed %d to high-speed\n",
+				dwc->maximum_speed);
+			dwc->maximum_speed = USB_SPEED_HIGH;
+		}
+		dwc->dis_metastability_quirk = true;
+		dev_err(dev, "liuqin: metastability quirk disabled, USB2 speed enabled\n");
 	}
-
-	/*
-	 * LIUQIN bring-up: with this core revision the driver forces
-	 * DCFG.DEVSPD to SuperSpeed unless dis_metastability_quirk is set
-	 * (STAR#9000525659). A SuperSpeed device controller does not assert the
-	 * USB2 D+ pullup, which is why the host saw absolutely nothing while the
-	 * gadget claimed to be up. We run USB2 only, so opt out of that path.
-	 */
-	dwc->dis_metastability_quirk = true;
-	dev_err(dev, "liuqin: metastability quirk disabled, USB2 speed enabled\n");
 
 	/*
 	 * Currently the controller does not have visibility into the HW

@@ -6020,8 +6020,14 @@ static int dwc3_msm_core_init(struct dwc3_msm *mdwc)
 	if (dwc3_msm_get_max_speed(mdwc) >= USB_SPEED_SUPER) {
 		ret = usb_phy_init(mdwc->ss_phy);
 		if (ret) {
-			dev_err(mdwc->dev, "failed to init SS PHY\n");
-			goto err;
+			dev_err(mdwc->dev, "liuqin-s233: SS PHY init failed (%d), falling back to USB2\n", ret);
+			mdwc->max_hw_supp_speed = USB_SPEED_HIGH;
+			mdwc->override_usb_speed = USB_SPEED_HIGH;
+			dwc3_msm_set_max_speed(mdwc, USB_SPEED_HIGH);
+			ret = 0;
+		} else {
+			dev_info(mdwc->dev, "liuqin-s233: SS PHY init ok (max_speed=%d)\n",
+				 dwc3_msm_get_max_speed(mdwc));
 		}
 	}
 
@@ -7267,6 +7273,8 @@ static void dwc3_msm_s131_enter_soft_lpm(struct work_struct *w)
 	}
 	msm_dwc3_perf_vote_enable(mdwc, false);
 	usb_phy_notify_disconnect(mdwc->hs_phy, USB_SPEED_HIGH);
+	if (dwc3_msm_get_max_speed(mdwc) >= USB_SPEED_SUPER)
+		usb_phy_notify_disconnect(mdwc->ss_phy, USB_SPEED_SUPER);
 	usb_phy_set_suspend(mdwc->hs_phy, 1);
 	usb_phy_set_suspend(mdwc->ss_phy, 1);
 	wmb();
@@ -7317,6 +7325,17 @@ static bool dwc3_msm_s131_exit_soft_lpm(struct dwc3_msm *mdwc, bool for_host)
 	ret = usb_phy_init(mdwc->hs_phy);
 	if (ret)
 		dev_err(mdwc->dev, "liuqin-s156: hs_phy re-init failed %d\n", ret);
+	if (dwc3_msm_get_max_speed(mdwc) >= USB_SPEED_SUPER) {
+		if (for_host)
+			mdwc->ss_phy->flags |= PHY_HOST_MODE;
+		else
+			mdwc->ss_phy->flags &= ~PHY_HOST_MODE;
+		ret = usb_phy_init(mdwc->ss_phy);
+		if (ret)
+			dev_err(mdwc->dev, "liuqin-s233: ss_phy re-init failed %d\n", ret);
+		else
+			usb_phy_notify_connect(mdwc->ss_phy, USB_SPEED_SUPER);
+	}
 	dwc3_msm_set_clk_sel(mdwc);
 	dwc3_dis_sleep_mode(mdwc);
 	dwc3_msm_power_collapse_por(mdwc);
