@@ -179,7 +179,6 @@ static int Nanosic_chardev_fops_open(struct inode *inode, struct file *file)
 	}
 
 	file->private_data = client;
-	try_module_get(THIS_MODULE);
 	return 0;
 }
 
@@ -276,7 +275,7 @@ static ssize_t Nanosic_chardev_fops_write(struct file *file,
 	if (copy != I2C_DATA_LENGTH_WRITE)
 		return (ssize_t)copy;
 
-	if (IS_ERR_OR_NULL(gI2c_client))
+	if (!initial || client->exit || IS_ERR_OR_NULL(READ_ONCE(gI2c_client)))
 		return -ENODEV;
 
 	if (data[0] == 0x32 && data[1] == 0x00 && data[2] == 0x4F &&
@@ -301,7 +300,6 @@ static int Nanosic_chardev_fops_release(struct inode *inode, struct file *file)
 		return -EINVAL;
 
 	Nanosic_chardev_client_deregister(client);
-	module_put(THIS_MODULE);
 	file->private_data = NULL;
 	return 0;
 }

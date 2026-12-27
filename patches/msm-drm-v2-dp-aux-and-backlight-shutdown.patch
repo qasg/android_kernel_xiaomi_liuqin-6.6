@@ -1,0 +1,174 @@
+# Xiaomi Pad 6 Pro (liuqin) v2 display-drivers (msm_drm) patches:
+# - DP AUX drm_dev owner binding (fixes drm_dp_aux_register WARN)
+# - Reboot/shutdown early KTZ8866 backlight cutoff (msm_lastclose / dsi_bridge_disable / dsi_panel_disable / reboot notifier)
+
+--- dp/dp_aux.h.s232.bak
++++ dp/dp_aux.h
+@@ -59,7 +59,7 @@
+ 
+ struct dp_aux *dp_aux_get(struct device *dev, struct dp_catalog_aux *catalog,
+ 		struct dp_parser *parser, struct device_node *aux_switch,
+-		struct dp_aux_bridge *aux_bridge);
++		struct dp_aux_bridge *aux_bridge, struct drm_device *drm);
+ void dp_aux_put(struct dp_aux *aux);
+ 
+ #endif /*__DP_AUX_H_*/
+--- dp/dp_aux.c.s232.bak
++++ dp/dp_aux.c
+@@ -721,7 +721,12 @@
+ 	}
+ 
+ 	aux = container_of(dp_aux, struct dp_aux_private, dp_aux);
++	if (!dp_aux->drm_aux)
++		return;
++
+ 	drm_dp_aux_unregister(&aux->drm_aux);
++	dp_aux->drm_aux = NULL;
++	aux->drm_aux.drm_dev = NULL;
+ }
+ 
+ static void dp_aux_set_sim_mode(struct dp_aux *dp_aux,
+@@ -800,13 +805,13 @@
+ 
+ struct dp_aux *dp_aux_get(struct device *dev, struct dp_catalog_aux *catalog,
+ 		struct dp_parser *parser, struct device_node *aux_switch,
+-		struct dp_aux_bridge *aux_bridge)
++		struct dp_aux_bridge *aux_bridge, struct drm_device *drm)
+ {
+ 	int rc = 0;
+ 	struct dp_aux_private *aux;
+ 	struct dp_aux *dp_aux = NULL;
+ 
+-	if (!catalog || !parser ||
++	if (!catalog || !parser || !drm ||
+ 			(!parser->no_aux_switch &&
+ 				!aux_switch &&
+ 				!parser->gpio_aux_switch)) {
+@@ -830,6 +835,7 @@
+ 	aux->cfg = parser->aux_cfg;
+ 	aux->aux_switch_node = aux_switch;
+ 	aux->aux_bridge = aux_bridge;
++	aux->drm_aux.drm_dev = drm;
+ 	dp_aux = &aux->dp_aux;
+ 	aux->retry_cnt = 0;
+ 
+--- dp/dp_display.c.s232.bak
++++ dp/dp_display.c
+@@ -2066,7 +2066,7 @@
+ 		DP_DEBUG("cannot parse %s handle\n", phandle);
+ 
+ 	dp->aux = dp_aux_get(dev, &dp->catalog->aux, dp->parser,
+-			dp->aux_switch_node, dp->aux_bridge);
++			dp->aux_switch_node, dp->aux_bridge, dp->dp_display.drm_dev);
+ 	if (IS_ERR(dp->aux)) {
+ 		rc = PTR_ERR(dp->aux);
+ 		DP_ERR("failed to initialize aux, rc = %d\n", rc);
+@@ -2233,7 +2233,9 @@
+ error_power:
+ 	dp_pll_put(dp->pll);
+ error_pll:
++	dp->aux->drm_aux_deregister(dp->aux);
+ 	dp_aux_put(dp->aux);
++	dp->aux = NULL;
+ error_aux:
+ 	dp_catalog_put(dp->catalog);
+ error_catalog:
+--- dsi/dsi_backlight_liuqin.h.s233.bak
++++ dsi/dsi_backlight_liuqin.h
+@@ -12,5 +12,6 @@
+ int liuqin_backlight_ready(struct dsi_panel *panel);
+ int liuqin_backlight_set(struct dsi_panel *panel, u32 level);
+ int liuqin_backlight_get(struct dsi_panel *panel);
++void liuqin_backlight_blank_off(void);
+ 
+ #endif
+--- dsi/dsi_backlight_liuqin.c.s232.bak
++++ dsi/dsi_backlight_liuqin.c
+@@ -89,6 +89,8 @@
+ 	ret = liuqin_bl_read(bl, &old_enable, &old_raw);
+ 	if (ret)
+ 		return ret;
++	if (!raw && !(old_enable & LIUQIN_BL_ENABLE_BIT) && !old_raw)
++		return 0;
+ 	/* Original M81 enable/disable bytes and zero-level discharge delay.
+ 	 * Brightness is not published until all required SMBus writes finish.
+ 	 */
+@@ -245,12 +247,28 @@
+ };
+ MODULE_DEVICE_TABLE(of, liuqin_bl_match);
+ 
++void liuqin_backlight_blank_off(void)
++{
++	mutex_lock(&liuqin_bl_lock);
++	if (liuqin_bl) {
++		liuqin_bl_program(liuqin_bl, 0);
++		liuqin_bl->applied_level = 0;
++		liuqin_bl->applied_raw = 0;
++		liuqin_bl->applied_valid = true;
++	}
++	mutex_unlock(&liuqin_bl_lock);
++}
++
+ static void liuqin_bl_shutdown_off(void)
+ {
+ 	mutex_lock(&liuqin_bl_lock);
+ 	WRITE_ONCE(liuqin_bl_shutting_down, true);
+ 	if (liuqin_bl) {
+-		liuqin_bl_program(liuqin_bl, 0);
++		/* s234: Cut boost + all LED sinks + brightness registers and allow full discharge */
++		i2c_smbus_write_byte_data(liuqin_bl->client, LIUQIN_BL_ENABLE, 0x00);
++		i2c_smbus_write_byte_data(liuqin_bl->client, LIUQIN_BL_LSB, 0x00);
++		i2c_smbus_write_byte_data(liuqin_bl->client, LIUQIN_BL_MSB, 0x00);
++		msleep(20);
+ 		liuqin_bl->applied_level = 0;
+ 		liuqin_bl->applied_raw = 0;
+ 		liuqin_bl->applied_valid = true;
+--- dsi/dsi_panel.c.s232.bak
++++ dsi/dsi_panel.c
+@@ -5259,6 +5259,11 @@
+ 
+ 	mutex_lock(&panel->panel_lock);
+ 
++	/* s233: Cut external KTZ8866 backlight before panel-off (prevents gray flash on adb reboot) */
++	if (panel->bl_config.type == DSI_BACKLIGHT_EXTERNAL &&
++	    liuqin_backlight_supported(panel))
++		liuqin_backlight_set(panel, 0);
++
+ 	/* Avoid sending panel off commands when ESD recovery is underway */
+ 	if (!atomic_read(&panel->esd_recovery_pending)) {
+ 		/*
+--- dsi/dsi_drm.c.s233.bak
++++ dsi/dsi_drm.c
+@@ -12,6 +12,7 @@
+ #include "msm_kms.h"
+ #include "sde_connector.h"
+ #include "dsi_drm.h"
++#include "dsi_backlight_liuqin.h"
+ #include "sde_trace.h"
+ #include "sde_dbg.h"
+ #include "msm_drv.h"
+@@ -350,6 +351,12 @@
+ 
+ 		display->poms_pending = msm_is_mode_seamless_poms(
+ 						&conn_state->msm_mode);
++
++		/* s234: Cut external KTZ8866 backlight BEFORE sde_encoder stops DSI video stream */
++		if (!display->poms_pending && display->panel &&
++		    display->panel->bl_config.type == DSI_BACKLIGHT_EXTERNAL &&
++		    liuqin_backlight_supported(display->panel))
++			liuqin_backlight_set(display->panel, 0);
+ 
+ 		sde_connector_helper_bridge_disable(display->drm_conn);
+ 	}
+--- msm_drv.c.s233.bak
++++ msm_drv.c
+@@ -1113,6 +1113,9 @@
+ 			return;
+ 	}
+ 
++	/* s234: Cut external KTZ8866 backlight before lastclose tears down planes/CRTC on reboot */
++	liuqin_backlight_blank_off();
++
+ 	/*
+ 	 * clean up vblank disable immediately as this is the last close.
+ 	 */

@@ -27,7 +27,7 @@ esac
 if [ "$enabled" = "true" ]; then
     target_gb="$sz_gb"
     target_mb=$((target_gb * 1024))
-    target_swappiness=60
+    target_swappiness=120
 else
     target_gb=0
     target_mb=0
@@ -81,13 +81,22 @@ if [ "$need_reconfig" -eq 1 ]; then
     if [ "$target_mb" -gt 0 ]; then
         echo 8 > /sys/block/zram0/max_comp_streams 2>/dev/null
         echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null
+        # s227: Register secondary zstd algorithm for cold-page recompression (CONFIG_ZRAM_MULTI_COMP + ACTIME)
+        [ -w /sys/block/zram0/recomp_algorithm ] && echo "algo=zstd priority=1" > /sys/block/zram0/recomp_algorithm 2>/dev/null
         echo "${target_mb}M" > /sys/block/zram0/disksize 2>/dev/null
         mkswap /dev/block/zram0 >/dev/null 2>&1
         swapon -p 32758 /dev/block/zram0 >/dev/null 2>&1
     fi
 fi
 
+# s227: Read back actual active ZRAM size before reporting applied state (no fake success)
+actual_mb=$(awk '{printf "%d", $1/1048576}' /sys/block/zram0/disksize 2>/dev/null)
+if [ "$target_mb" -gt 0 ] && grep -q '/dev/block/zram0' /proc/swaps 2>/dev/null && [ "${actual_mb:-0}" -gt 0 ]; then
+    applied_gb=$(( (actual_mb + 512) / 1024 ))
+else
+    applied_gb=0
+fi
 echo "$target_swappiness" > /proc/sys/vm/swappiness 2>/dev/null
-setprop vendor.xg.zram.applied "$target_gb"
-setprop persist.sys.oplus.nandswap.swapsize.curr "$target_gb"
+setprop vendor.xg.zram.applied "$applied_gb"
+setprop persist.sys.oplus.nandswap.swapsize.curr "$applied_gb"
 trace "applied enabled=$enabled target=${target_gb}GB disksize=$(cat /sys/block/zram0/disksize 2>/dev/null) swappiness=$target_swappiness"

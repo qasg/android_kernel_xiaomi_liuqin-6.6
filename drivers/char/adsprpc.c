@@ -4568,7 +4568,7 @@ static int fastrpc_release_current_dsp_process(struct fastrpc_file *fl)
 	 * with non-zero msg PID for the DSP to directly use
 	 * that info to kill the remote process.
 	 */
-	pr_info("liuqin-fastrpc: release pid=%d cid=%d pd=%d initialized=%d\n",
+	pr_debug("liuqin-fastrpc: release pid=%d cid=%d pd=%d initialized=%d\n",
 		fl->tgid, fl->cid, fl->pd, fl->dsp_proc_init);
 	VERIFY(err, 0 == (err = fastrpc_internal_invoke(fl,
 		FASTRPC_MODE_PARALLEL, KERNEL_MSG_WITH_NONZERO_PID, &ioctl)));

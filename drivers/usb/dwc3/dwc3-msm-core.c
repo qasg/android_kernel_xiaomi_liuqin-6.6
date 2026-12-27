@@ -5921,8 +5921,10 @@ static void dwc3_msm_debug_init(struct dwc3_msm *mdwc)
 		dev_err(mdwc->dev, "Error getting trace_ipc_log_ctxt for ep_events\n");
 
 	mdwc->dbg_dir = debugfs_create_dir(dev_name(mdwc->dev), NULL);
-	if (!mdwc->dbg_dir)
+	if (IS_ERR_OR_NULL(mdwc->dbg_dir)) {
+		mdwc->dbg_dir = NULL;
 		return;
+	}
 	debugfs_create_u8("qos_req_state", 0644, mdwc->dbg_dir, &mdwc->qos_req_state);
 	debugfs_create_bool("qos_rec_start", 0644, mdwc->dbg_dir, &mdwc->qos_rec_start);
 	debugfs_create_u8("qos_rec_index", 0644, mdwc->dbg_dir, &mdwc->qos_rec_index);
@@ -5933,8 +5935,17 @@ static void dwc3_msm_debug_init(struct dwc3_msm *mdwc)
 static void dwc3_msm_debug_exit(struct dwc3_msm *mdwc)
 {
 	ipc_log_context_destroy(mdwc->dwc_ipc_log_ctxt);
+	mdwc->dwc_ipc_log_ctxt = NULL;
 	ipc_log_context_destroy(mdwc->dwc_dma_ipc_log_ctxt);
-	debugfs_remove_recursive(mdwc->dbg_dir);
+	mdwc->dwc_dma_ipc_log_ctxt = NULL;
+	if (dwc_trace_ipc_log_ctxt) {
+		ipc_log_context_destroy(dwc_trace_ipc_log_ctxt);
+		dwc_trace_ipc_log_ctxt = NULL;
+	}
+	if (!IS_ERR_OR_NULL(mdwc->dbg_dir)) {
+		debugfs_remove_recursive(mdwc->dbg_dir);
+		mdwc->dbg_dir = NULL;
+	}
 }
 
 static void dwc3_host_complete(struct device *dev);
@@ -6009,8 +6020,14 @@ static int dwc3_msm_core_init(struct dwc3_msm *mdwc)
 	if (dwc3_msm_get_max_speed(mdwc) >= USB_SPEED_SUPER) {
 		ret = usb_phy_init(mdwc->ss_phy);
 		if (ret) {
-			dev_err(mdwc->dev, "failed to init SS PHY\n");
-			goto err;
+			dev_err(mdwc->dev, "liuqin-s233: SS PHY init failed (%d), falling back to USB2\n", ret);
+			mdwc->max_hw_supp_speed = USB_SPEED_HIGH;
+			mdwc->override_usb_speed = USB_SPEED_HIGH;
+			dwc3_msm_set_max_speed(mdwc, USB_SPEED_HIGH);
+			ret = 0;
+		} else {
+			dev_info(mdwc->dev, "liuqin-s233: SS PHY init ok (max_speed=%d)\n",
+				 dwc3_msm_get_max_speed(mdwc));
 		}
 	}
 
@@ -6142,7 +6159,7 @@ static int dwc3_msm_parse_core_params(struct dwc3_msm *mdwc, struct device_node 
 		dev_err(mdwc->dev, "liuqin: dwc3 hsphy: %d\n", ret);
 		return ret;
 	}
-	dev_err(mdwc->dev, "liuqin: dwc3 hsphy ok\n");
+	dev_dbg(mdwc->dev, "liuqin: dwc3 hsphy ok\n");
 
 	phy_node = of_parse_phandle(dwc3_node, "usb-phy", 1);
 	mdwc->ss_phy = devm_usb_get_phy_by_node(mdwc->dev, phy_node, NULL);
@@ -6158,7 +6175,7 @@ static int dwc3_msm_parse_core_params(struct dwc3_msm *mdwc, struct device_node 
 		 */
 		struct device_node *nop;
 
-		dev_warn(mdwc->dev, "liuqin: dwc3 ssphy unavailable (%ld), using the nop phy\n",
+		dev_dbg(mdwc->dev, "liuqin: dwc3 ssphy unavailable (%ld), using the nop phy\n",
 			 PTR_ERR(mdwc->ss_phy));
 		nop = of_find_compatible_node(NULL, NULL, "usb-nop-xceiv");
 		if (nop) {
@@ -6168,7 +6185,7 @@ static int dwc3_msm_parse_core_params(struct dwc3_msm *mdwc, struct device_node 
 		}
 		if (IS_ERR(mdwc->ss_phy)) {
 			ret = PTR_ERR(mdwc->ss_phy);
-			dev_err(mdwc->dev, "liuqin: dwc3 ssphy+nop: %d\n", ret);
+			dev_dbg(mdwc->dev, "liuqin: dwc3 ssphy+nop: %d\n", ret);
 			return ret;
 		}
 		dev_err(mdwc->dev, "liuqin: dwc3 ssphy -> nop phy\n");
@@ -6507,7 +6524,7 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, mdwc);
 	mdwc->dev = &pdev->dev;
 
-	dev_err(dev, "liuqin: dwc3 probe start\n");
+	dev_dbg(dev, "liuqin: dwc3 probe start\n");
 
 	INIT_LIST_HEAD(&mdwc->req_complete_list);
 	INIT_WORK(&mdwc->resume_work, dwc3_resume_work);
@@ -6558,7 +6575,7 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 		goto err;
 	}
 
-	stage = 1;	dev_err(mdwc->dev, "liuqin: dwc3 step 1 (clocks ok)\n");
+	stage = 1;	dev_dbg(mdwc->dev, "liuqin: dwc3 step 1 (clocks ok)\n");
 
 	mdwc->id_state = DWC3_ID_FLOAT;
 	set_bit(ID, &mdwc->inputs);
@@ -6574,7 +6591,7 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 	if (ret)
 		goto err;
 
-	stage = 2;	dev_err(mdwc->dev, "liuqin: dwc3 step 2 (irqs ok)\n");
+	stage = 2;	dev_dbg(mdwc->dev, "liuqin: dwc3 step 2 (irqs ok)\n");
 
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "core_base");
 	if (!res) {
@@ -6592,7 +6609,7 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 		goto err;
 	}
 
-	stage = 3;	dev_err(mdwc->dev, "liuqin: dwc3 step 3 (core_base ok)\n");
+	stage = 3;	dev_dbg(mdwc->dev, "liuqin: dwc3 step 3 (core_base ok)\n");
 
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "tcsr_dyn_en_dis");
 	if (res) {
@@ -6653,7 +6670,7 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 		}
 	}
 
-	stage = 4;	dev_err(mdwc->dev, "liuqin: dwc3 step 4 (interrupt register ok)\n");
+	stage = 4;	dev_dbg(mdwc->dev, "liuqin: dwc3 step 4 (interrupt register ok)\n");
 
 	ret = dwc3_msm_parse_params(mdwc, node);
 	if (ret < 0)
@@ -6678,7 +6695,7 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 		goto err;
 	}
 
-	stage = 5;	dev_err(mdwc->dev, "liuqin: dwc3 step 5 (params ok)\n");
+	stage = 5;	dev_dbg(mdwc->dev, "liuqin: dwc3 step 5 (params ok)\n");
 
 	ret = dwc3_msm_parse_core_params(mdwc, dwc3_node);
 	of_node_put(dwc3_node);
@@ -6696,7 +6713,7 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 	pm_runtime_use_autosuspend(mdwc->dev);
 	device_init_wakeup(mdwc->dev, 1);
 
-	stage = 6;	dev_err(mdwc->dev, "liuqin: dwc3 step 6 (core params ok)\n");
+	stage = 6;	dev_dbg(mdwc->dev, "liuqin: dwc3 step 6 (core params ok)\n");
 
 	ret = vbus_regulator_get(mdwc);
 	if (ret < 0)
@@ -6705,7 +6722,7 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 	if (of_property_read_bool(node, "qcom,disable-dev-mode-pm"))
 		pm_runtime_get_noresume(mdwc->dev);
 
-	stage = 7;	dev_err(mdwc->dev, "liuqin: dwc3 step 7 (vbus ok)\n");
+	stage = 7;	dev_dbg(mdwc->dev, "liuqin: dwc3 step 7 (vbus ok)\n");
 
 	mutex_init(&mdwc->suspend_resume_mutex);
 	mutex_init(&mdwc->role_switch_mutex);
@@ -6733,13 +6750,13 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 		}
 	}
 
-	stage = 8;	dev_err(mdwc->dev, "liuqin: dwc3 step 8 (role switch ok)\n");
+	stage = 8;	dev_dbg(mdwc->dev, "liuqin: dwc3 step 8 (role switch ok)\n");
 
 	ret = dwc3_msm_check_extcon_prop(pdev);
 	if (ret)
 		goto put_dwc3;
 
-	stage = 9;	dev_err(mdwc->dev, "liuqin: dwc3 step 9 (extcon ok)\n");
+	stage = 9;	dev_dbg(mdwc->dev, "liuqin: dwc3 step 9 (extcon ok)\n");
 
 
 	mdwc->force_disconnect = false;
@@ -6794,13 +6811,19 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 	return 0;
 
 put_dwc3:
-	dev_err(dev, "liuqin: dwc3 probe failed: %d at stage %d\n", ret, stage);
 	usb_role_switch_unregister(mdwc->role_switch);
-	for (i = 0; i < ARRAY_SIZE(mdwc->icc_paths); i++)
-		icc_put(mdwc->icc_paths[i]);
-
 err:
-	dev_err(dev, "liuqin: dwc3 probe failed: %d at stage %d\n", ret, stage);
+	if (ret == -EPROBE_DEFER)
+		dev_dbg(dev, "liuqin: dwc3 probe deferred at stage %d\n", stage);
+	else
+		dev_err(dev, "liuqin: dwc3 probe failed: %d at stage %d\n", ret, stage);
+	for (i = 0; i < ARRAY_SIZE(mdwc->icc_paths); i++) {
+		if (mdwc->icc_paths[i]) {
+			icc_put(mdwc->icc_paths[i]);
+			mdwc->icc_paths[i] = NULL;
+		}
+	}
+	dwc3_msm_debug_exit(mdwc);
 	destroy_workqueue(mdwc->sm_usb_wq);
 	destroy_workqueue(mdwc->dwc3_wq);
 	usb_put_redriver(mdwc->redriver);
@@ -6963,16 +6986,25 @@ static int dwc3_ep_s156_disable(struct usb_ep *ep)
 	if (!mdwc || READ_ONCE(mdwc->s131_soft_lpm)) {
 		struct dwc3_ep *dep = to_dwc3_ep(ep);
 		struct dwc3 *dwc = dep ? dep->dwc : NULL;
-		struct dwc3_request *req, *tmp;
+		struct dwc3_request *req;
 		unsigned long flags;
 		if (dwc) {
 			spin_lock_irqsave(&dwc->lock, flags);
-			list_for_each_entry_safe(req, tmp, &dep->cancelled_list, list)
+			while (!list_empty(&dep->cancelled_list)) {
+				req = list_first_entry(&dep->cancelled_list,
+						       struct dwc3_request, list);
 				dwc3_s157_giveback_no_mmio(dep, req, -ESHUTDOWN);
-			list_for_each_entry_safe(req, tmp, &dep->started_list, list)
+			}
+			while (!list_empty(&dep->started_list)) {
+				req = list_first_entry(&dep->started_list,
+						       struct dwc3_request, list);
 				dwc3_s157_giveback_no_mmio(dep, req, -ESHUTDOWN);
-			list_for_each_entry_safe(req, tmp, &dep->pending_list, list)
+			}
+			while (!list_empty(&dep->pending_list)) {
+				req = list_first_entry(&dep->pending_list,
+						       struct dwc3_request, list);
 				dwc3_s157_giveback_no_mmio(dep, req, -ESHUTDOWN);
+			}
 			dep->flags &= ~DWC3_EP_WAIT_TRANSFER_COMPLETE;
 			spin_unlock_irqrestore(&dwc->lock, flags);
 		}
@@ -7241,6 +7273,8 @@ static void dwc3_msm_s131_enter_soft_lpm(struct work_struct *w)
 	}
 	msm_dwc3_perf_vote_enable(mdwc, false);
 	usb_phy_notify_disconnect(mdwc->hs_phy, USB_SPEED_HIGH);
+	if (dwc3_msm_get_max_speed(mdwc) >= USB_SPEED_SUPER)
+		usb_phy_notify_disconnect(mdwc->ss_phy, USB_SPEED_SUPER);
 	usb_phy_set_suspend(mdwc->hs_phy, 1);
 	usb_phy_set_suspend(mdwc->ss_phy, 1);
 	wmb();
@@ -7291,6 +7325,17 @@ static bool dwc3_msm_s131_exit_soft_lpm(struct dwc3_msm *mdwc, bool for_host)
 	ret = usb_phy_init(mdwc->hs_phy);
 	if (ret)
 		dev_err(mdwc->dev, "liuqin-s156: hs_phy re-init failed %d\n", ret);
+	if (dwc3_msm_get_max_speed(mdwc) >= USB_SPEED_SUPER) {
+		if (for_host)
+			mdwc->ss_phy->flags |= PHY_HOST_MODE;
+		else
+			mdwc->ss_phy->flags &= ~PHY_HOST_MODE;
+		ret = usb_phy_init(mdwc->ss_phy);
+		if (ret)
+			dev_err(mdwc->dev, "liuqin-s233: ss_phy re-init failed %d\n", ret);
+		else
+			usb_phy_notify_connect(mdwc->ss_phy, USB_SPEED_SUPER);
+	}
 	dwc3_msm_set_clk_sel(mdwc);
 	dwc3_dis_sleep_mode(mdwc);
 	dwc3_msm_power_collapse_por(mdwc);

@@ -137,6 +137,7 @@ struct zram {
 	unsigned long nr_pages;
 	atomic_t hs_enable, hs_dev_life, hs_loglevel, hs_swapd_pause;
 	u64 hs_zram_increase_mb, hs_wb_cycles, hs_wb_pages, hs_idle_marked;
+	unsigned long hs_mark_idx, hs_wb_idx;
 	char hs_loop_dev[128];
 	struct delayed_work hs_work;
 #endif

@@ -6187,7 +6187,7 @@ static bool ufshcd_wb_need_flush(struct ufs_hba *hba)
 	if (ret) {
 		dev_warn(hba->dev, "%s: dAvailableWriteBoosterBufferSize read failed %d\n",
 			 __func__, ret);
-		return false;
+		return true;
 	}
 
 	if (!hba->dev_info.b_presrv_uspc_en)
@@ -7994,8 +7994,7 @@ static u32 ufshcd_find_max_sup_active_icc_level(struct ufs_hba *hba,
 {
 	u32 icc_level = 0;
 
-	if (!hba->vreg_info.vcc || !hba->vreg_info.vccq ||
-						!hba->vreg_info.vccq2) {
+	if (!hba->vreg_info.vcc || !hba->vreg_info.vccq) {
 		/*
 		 * Using dev_dbg to avoid messages during runtime PM to avoid
 		 * never-ending cycles of messages written back to storage by
@@ -8020,7 +8019,7 @@ static u32 ufshcd_find_max_sup_active_icc_level(struct ufs_hba *hba,
 				icc_level,
 				&desc_buf[PWR_DESC_ACTIVE_LVLS_VCCQ_0]);
 
-	if (hba->vreg_info.vccq2->max_uA)
+	if (hba->vreg_info.vccq2 && hba->vreg_info.vccq2->max_uA)
 		icc_level = ufshcd_get_max_icc_level(
 				hba->vreg_info.vccq2->max_uA,
 				icc_level,

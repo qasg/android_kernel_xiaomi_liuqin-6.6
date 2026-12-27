@@ -200,6 +200,12 @@ void nvt_read_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr)
 	head_addr = xdata_addr - (xdata_addr % XDATA_SECTOR_SIZE);
 	dummy_len = xdata_addr - head_addr;
 	data_len = ts->x_num * ts->y_num * 2;
+	if (ts->x_num * ts->y_num > ARRAY_SIZE(xdata) ||
+	    dummy_len + data_len > sizeof(xdata_tmp)) {
+		NVT_ERR("mdata size overflow: x=%u y=%u dummy=%d\n", ts->x_num, ts->y_num, dummy_len);
+		nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+		return;
+	}
 	residual_len = (head_addr + dummy_len + data_len) % XDATA_SECTOR_SIZE;
 
 	//printk("head_addr=0x%05X, dummy_len=0x%05X, data_len=0x%05X, residual_len=0x%05X\n", head_addr, dummy_len, data_len, residual_len);
@@ -583,12 +589,8 @@ static int32_t nvt_baseline_open(struct inode *inode, struct file *file)
 
 	nvt_change_mode(TEST_MODE_2);
 
-	if (nvt_check_fw_status()) {
-		mutex_unlock(&ts->lock);
-		return -EAGAIN;
-	}
-
-	if (nvt_get_fw_info()) {
+	if (nvt_check_fw_status() || nvt_get_fw_info()) {
+		nvt_change_mode(NORMAL_MODE);
 		mutex_unlock(&ts->lock);
 		return -EAGAIN;
 	}
@@ -647,12 +649,8 @@ static int32_t nvt_raw_open(struct inode *inode, struct file *file)
 
 	nvt_change_mode(TEST_MODE_2);
 
-	if (nvt_check_fw_status()) {
-		mutex_unlock(&ts->lock);
-		return -EAGAIN;
-	}
-
-	if (nvt_get_fw_info()) {
+	if (nvt_check_fw_status() || nvt_get_fw_info()) {
+		nvt_change_mode(NORMAL_MODE);
 		mutex_unlock(&ts->lock);
 		return -EAGAIN;
 	}
@@ -714,12 +712,8 @@ static int32_t nvt_diff_open(struct inode *inode, struct file *file)
 
 	nvt_change_mode(TEST_MODE_2);
 
-	if (nvt_check_fw_status()) {
-		mutex_unlock(&ts->lock);
-		return -EAGAIN;
-	}
-
-	if (nvt_get_fw_info()) {
+	if (nvt_check_fw_status() || nvt_get_fw_info()) {
+		nvt_change_mode(NORMAL_MODE);
 		mutex_unlock(&ts->lock);
 		return -EAGAIN;
 	}
@@ -883,9 +877,14 @@ Description:
 return:
 	Executive outcomes. 0---succeed. -12---failed.
 *******************************************************/
+void nvt_extra_proc_deinit(void);
+
 int32_t nvt_extra_proc_init(void)
 {
-	remove_proc_entry(NVT_FW_VERSION, NULL);
+	if (NVT_proc_fw_version_entry != NULL) {
+		remove_proc_entry(NVT_FW_VERSION, NULL);
+		NVT_proc_fw_version_entry = NULL;
+	}
 	NVT_proc_fw_version_entry = proc_create(NVT_FW_VERSION, 0444, NULL,&nvt_fw_version_fops);
 	if (NVT_proc_fw_version_entry == NULL) {
 		NVT_ERR("create proc/%s Failed!\n", NVT_FW_VERSION);
@@ -894,53 +893,61 @@ int32_t nvt_extra_proc_init(void)
 		NVT_LOG("create proc/%s Succeeded!\n", NVT_FW_VERSION);
 	}
 
-	remove_proc_entry(NVT_BASELINE, NULL);
-	NVT_proc_baseline_entry = proc_create(NVT_BASELINE, 0444, NULL,&nvt_baseline_fops);
+	if (NVT_proc_baseline_entry != NULL) {
+		remove_proc_entry(NVT_BASELINE, NULL);
+		NVT_proc_baseline_entry = NULL;
+	}
+	NVT_proc_baseline_entry = proc_create(NVT_BASELINE, 0444, NULL, &nvt_baseline_fops);
 	if (NVT_proc_baseline_entry == NULL) {
 		NVT_ERR("create proc/%s Failed!\n", NVT_BASELINE);
+		nvt_extra_proc_deinit();
 		return -ENOMEM;
-	} else {
-		NVT_LOG("create proc/%s Succeeded!\n", NVT_BASELINE);
 	}
 
-	remove_proc_entry(NVT_RAW, NULL);
-	NVT_proc_raw_entry = proc_create(NVT_RAW, 0444, NULL,&nvt_raw_fops);
+	if (NVT_proc_raw_entry != NULL) {
+		remove_proc_entry(NVT_RAW, NULL);
+		NVT_proc_raw_entry = NULL;
+	}
+	NVT_proc_raw_entry = proc_create(NVT_RAW, 0444, NULL, &nvt_raw_fops);
 	if (NVT_proc_raw_entry == NULL) {
 		NVT_ERR("create proc/%s Failed!\n", NVT_RAW);
+		nvt_extra_proc_deinit();
 		return -ENOMEM;
-	} else {
-		NVT_LOG("create proc/%s Succeeded!\n", NVT_RAW);
 	}
 
-	remove_proc_entry(NVT_DIFF, NULL);
-	NVT_proc_diff_entry = proc_create(NVT_DIFF, 0444, NULL,&nvt_diff_fops);
+	if (NVT_proc_diff_entry != NULL) {
+		remove_proc_entry(NVT_DIFF, NULL);
+		NVT_proc_diff_entry = NULL;
+	}
+	NVT_proc_diff_entry = proc_create(NVT_DIFF, 0444, NULL, &nvt_diff_fops);
 	if (NVT_proc_diff_entry == NULL) {
 		NVT_ERR("create proc/%s Failed!\n", NVT_DIFF);
+		nvt_extra_proc_deinit();
 		return -ENOMEM;
-	} else {
-		NVT_LOG("create proc/%s Succeeded!\n", NVT_DIFF);
 	}
 
 	if (ts->pen_support) {
-		remove_proc_entry(NVT_PEN_DIFF, NULL);
-		NVT_proc_pen_diff_entry = proc_create(NVT_PEN_DIFF, 0444, NULL,&nvt_pen_diff_fops);
+		if (NVT_proc_pen_diff_entry != NULL) {
+			remove_proc_entry(NVT_PEN_DIFF, NULL);
+			NVT_proc_pen_diff_entry = NULL;
+		}
+		NVT_proc_pen_diff_entry = proc_create(NVT_PEN_DIFF, 0444, NULL, &nvt_pen_diff_fops);
 		if (NVT_proc_pen_diff_entry == NULL) {
 			NVT_ERR("create proc/%s Failed!\n", NVT_PEN_DIFF);
+			nvt_extra_proc_deinit();
 			return -ENOMEM;
-		} else {
-			NVT_LOG("create proc/%s Succeeded!\n", NVT_PEN_DIFF);
 		}
 	}
 
-	/* LIUQIN: drop a stale entry left behind by a previous module instance */
-	remove_proc_entry(NVT_XIAOMI_LOCKDOWN_INFO, NULL);
-	remove_proc_entry(NVT_XIAOMI_LOCKDOWN_INFO, NULL);
+	if (NVT_proc_xiaomi_lockdown_info_entry != NULL) {
+		remove_proc_entry(NVT_XIAOMI_LOCKDOWN_INFO, NULL);
+		NVT_proc_xiaomi_lockdown_info_entry = NULL;
+	}
 	NVT_proc_xiaomi_lockdown_info_entry = proc_create(NVT_XIAOMI_LOCKDOWN_INFO, 0444, NULL, &nvt_xiaomi_lockdown_info_fops);
 	if (NVT_proc_xiaomi_lockdown_info_entry == NULL) {
 		NVT_ERR("create proc/%s Failed!\n", NVT_XIAOMI_LOCKDOWN_INFO);
+		nvt_extra_proc_deinit();
 		return -ENOMEM;
-	} else {
-		NVT_LOG("create proc/%s Succeeded!\n", NVT_XIAOMI_LOCKDOWN_INFO);
 	}
 
 	return 0;

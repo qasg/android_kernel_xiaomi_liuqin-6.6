@@ -438,11 +438,11 @@ static void nanosic_803_remove(struct i2c_client *client)
 
 	xiaomi_keyboard_remove();
 	device_init_wakeup(&client->dev, false);
-	Nanosic_PM_free();
 	Nanosic_chardev_release();
-	gI2c_client = NULL;
-	Nanosic_i2c_release(i2client);
+	WRITE_ONCE(gI2c_client, NULL);
+	Nanosic_PM_free();
 	Nanosic_GPIO_release();
+	Nanosic_i2c_release(i2client);
 	Nanosic_input_release();
 	Nanosic_cache_release();
 

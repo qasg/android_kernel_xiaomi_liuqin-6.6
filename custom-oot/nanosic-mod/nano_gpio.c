@@ -260,7 +260,7 @@ int Nanosic_GPIO_recovery(struct nano_i2c_client *client, const char *data, int 
 	}
 
 	g_recovery_active = false;
-	return 0;
+	return err < 0 ? err : 0;
 }
 
 void Nanosic_GPIO_sleep(bool sleep)

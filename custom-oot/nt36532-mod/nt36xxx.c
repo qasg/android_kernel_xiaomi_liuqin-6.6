@@ -157,6 +157,7 @@ extern void dsi_panel_doubleclick_enable(bool on);
 extern void dsi_panel_register_dt2w_cb(void (*cb)(void));
 static void nvt_dt2w_enter_cb(void);
 static bool nvt_irq_wake_armed;
+static bool nvt_pm_irq_wake_armed;
 static inline void touch_irq_boost(void) { }
 static inline void lpm_disable_for_dev(bool on, char event_dev) { }
 
@@ -992,8 +993,16 @@ static ssize_t nvt_flash_read(struct file *file, char __user *buff, size_t count
 	nvt_esd_check_enable(false);
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
-	spi_wr = str[0] >> 7;
-	memcpy(buf, str+2, ((str[0] & 0x7F) << 8) | str[1]);
+	{
+		size_t payload_len = ((str[0] & 0x7F) << 8) | str[1];
+		if (payload_len == 0 || payload_len > count - 2 || payload_len > NVT_TRANSFER_LEN) {
+			NVT_ERR("invalid payload_len=%zu (count=%zu)\n", payload_len, count);
+			ret = -EINVAL;
+			goto out;
+		}
+		spi_wr = str[0] >> 7;
+		memcpy(buf, str + 2, payload_len);
+	}
 
 	if (spi_wr == NVTWRITE) {	//SPI write
 		while (retries < 20) {
@@ -1811,26 +1820,14 @@ static int32_t nvt_parse_dt(struct device *dev)
 
 static int nvt_get_panel_type(struct nvt_ts_data *ts_data)
 {
-	int i = 0;
-	int j;
+	int i = 2;
 	u8 *lockdown = ts_data->lockdown_info;
 	struct nvt_config_info *panel_list = ts->config_array;
 
-	for (j = 0; j < 60; j++) {
-		if (lockdown[1] == 0x42) {
-			i = 0;
-			break;
-		}
-		if (lockdown[1] == 0x36) {
-			i = 1;
-			break;
-		}
-
-		mdelay(100);
-	}
-	if (i != 0 && i != 1){
-		i = 2;
-	}
+	if (lockdown[1] == 0x42)
+		i = 0;
+	else if (lockdown[1] == 0x36)
+		i = 1;
 
 	ts->panel_index = i;
 
@@ -2340,7 +2337,7 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 
 #if WAKEUP_GESTURE
 	if (bTouchIsAwake == 0) {
-		pm_wakeup_event(&ts->input_dev->dev, 5000);
+		pm_wakeup_event(&ts->input_dev->dev, 500);
 	}
 #endif
 
@@ -2421,6 +2418,7 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 
 #if WAKEUP_GESTURE
 	if (bTouchIsAwake == 0) {
+		pm_wakeup_event(&ts->input_dev->dev, 5000);
 		input_id = (uint8_t)(point_data[1] >> 3);
 		nvt_ts_wakeup_gesture_report(input_id, point_data);
 		if (ts->pen_support) {
@@ -3326,26 +3324,21 @@ static void nvt_power_supply_work(struct work_struct *work)
 	int32_t ret;
 
 	mutex_lock(&ts->power_supply_lock);
+	is_usb_exist = !!power_supply_is_system_supplied();
 	mutex_lock(&ts->lock);
 	if (bTouchIsAwake && ts->firmware_loaded && !ts->stopping) {
-		is_usb_exist = !!power_supply_is_system_supplied();
 		if (is_usb_exist != ts->is_usb_exist || ts->is_usb_exist < 0) {
-			ts->is_usb_exist = is_usb_exist;
-			NVT_ERR("Power_supply_event:%d", is_usb_exist);
+			NVT_LOG("Power_supply_event:%d", is_usb_exist);
 			buf[0] = EVENT_MAP_HOST_CMD;
-			if (is_usb_exist) {
-				NVT_ERR("USB is exist");
-				buf[1] = 0x53;
-			} else {
-				NVT_ERR("USB is not exist");
-				buf[1] = 0x51;
-			}
+			buf[1] = is_usb_exist ? 0x53 : 0x51;
 			buf[2] = 0x00;
 			ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
 			if (!ret)
 				ret = CTP_SPI_WRITE(ts->client, buf, 3);
-			if (!ret)
+			if (!ret) {
+				ts->is_usb_exist = is_usb_exist;
 				msleep(15);
+			}
 			nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
 			if (ret) {
 				NVT_ERR("USB status set failed, ret = %d!", ret);
@@ -3490,7 +3483,9 @@ static int tpdbg_release(struct inode *inode, struct file *file)
 static ssize_t  nvt_touch_test_write(struct file *file, const char __user *buf,
 		size_t count, loff_t *pos){
 	int retval = -1;
-	uint8_t cmd[8];
+	uint8_t cmd[8] = { 0 };
+	if (count == 0 || count >= sizeof(cmd))
+		return -EINVAL;
 	if (copy_from_user(cmd, buf, count)) {
 		retval = -EFAULT;
 		goto out;
@@ -4517,10 +4512,16 @@ err_register_pen_charge_state_failed:
 #endif
 	mutex_destroy(&ts->pen_switch_lock);
 #if defined(CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE)
-	destroy_workqueue(ts->set_touchfeature_wq);
+	if (ts->set_touchfeature_wq) {
+		destroy_workqueue(ts->set_touchfeature_wq);
+		ts->set_touchfeature_wq = NULL;
+	}
 err_create_set_touchfeature_work_queue:
-	destroy_workqueue(ts->event_wq);
 #endif
+	if (ts->event_wq) {
+		destroy_workqueue(ts->event_wq);
+		ts->event_wq = NULL;
+	}
 err_alloc_work_thread_failed:
 
 #if NVT_TOUCH_MP
@@ -4688,8 +4689,16 @@ static void nvt_ts_remove(struct spi_device *client)
 	ts->event_wq = NULL;
 
 #if defined(CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE)
-	if (ts->set_touchfeature_wq)
+	if (ts->set_touchfeature_wq) {
 		destroy_workqueue(ts->set_touchfeature_wq);
+		ts->set_touchfeature_wq = NULL;
+	}
+#endif
+#ifdef CONFIG_TOUCHSCREEN_NVT_DEBUG_FS
+	if (!IS_ERR_OR_NULL(ts->debugfs)) {
+		debugfs_remove_recursive(ts->debugfs);
+		ts->debugfs = NULL;
+	}
 #endif
 
 #if NVT_TOUCH_ESD_PROTECT
@@ -4744,11 +4753,7 @@ static void nvt_ts_remove(struct spi_device *client)
 
 	spi_set_drvdata(client, NULL);
 
-#if CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE
-	if (ts->set_touchfeature_wq)
-		destroy_workqueue(ts->set_touchfeature_wq);
-#endif
-
+	nvt_fwu_free_buf();
 	if (ts->xbuf) {
 		kfree(ts->xbuf);
 		ts->xbuf = NULL;
@@ -4900,7 +4905,8 @@ static int32_t __maybe_unused nvt_ts_suspend(struct device *dev)
 		buf[0] = EVENT_MAP_HOST_CMD;
 		buf[1] = 0x13;
 		wr_rc = CTP_SPI_WRITE(ts->client, buf, 2);
-		if (!nvt_irq_wake_armed) { enable_irq_wake(ts->client->irq); nvt_irq_wake_armed = true; }
+		if (!nvt_irq_wake_armed && enable_irq_wake(ts->client->irq) == 0)
+			nvt_irq_wake_armed = true;
 		enable = (ts->db_wakeup & 0x02);
 		memset(buf, 0, sizeof(buf));
 		buf[0] = EVENT_MAP_HOST_CMD;
@@ -5114,9 +5120,10 @@ MODULE_DEVICE_TABLE(of, nvt_match_table);
 static int nvt_pm_suspend(struct device *dev)
 {
 	NVT_LOG("system enters into pm_suspend");
-	if (device_may_wakeup(dev) && ts->db_wakeup) {
+	if (device_may_wakeup(dev) && ts->db_wakeup && !nvt_pm_irq_wake_armed) {
 		NVT_LOG("enable touch irq wake\n");
-		enable_irq_wake(ts->client->irq);
+		if (enable_irq_wake(ts->client->irq) == 0)
+			nvt_pm_irq_wake_armed = true;
 	}
 	ts->dev_pm_suspend = true;
 	reinit_completion(&ts->dev_pm_suspend_completion);
@@ -5127,9 +5134,10 @@ static int nvt_pm_suspend(struct device *dev)
 static int nvt_pm_resume(struct device *dev)
 {
 	NVT_LOG("system resume from pm_suspend");
-	if (device_may_wakeup(dev) && ts->db_wakeup) {
+	if (nvt_pm_irq_wake_armed) {
 		NVT_LOG("disable touch irq wake\n");
 		disable_irq_wake(ts->client->irq);
+		nvt_pm_irq_wake_armed = false;
 	}
 	ts->dev_pm_suspend = false;
 	complete(&ts->dev_pm_suspend_completion);

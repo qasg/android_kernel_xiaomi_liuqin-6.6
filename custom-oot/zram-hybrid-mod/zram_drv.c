@@ -44,6 +44,11 @@ static DEFINE_MUTEX(zram_index_mutex);
 
 static int zram_major;
 static const char *default_compressor = CONFIG_ZRAM_DEF_COMP;
+#ifdef CONFIG_ZRAM_MULTI_COMP
+static char *default_recomp_alg = "zstd";
+module_param(default_recomp_alg, charp, 0444);
+MODULE_PARM_DESC(default_recomp_alg, "Default secondary recomp algorithm");
+#endif
 
 /* Module params (documentation at end) */
 static unsigned int num_devices = 1;
@@ -2076,6 +2081,20 @@ static ssize_t disksize_store(struct device *dev,
 		goto out_unlock;
 	}
 
+#ifdef CONFIG_ZRAM_MULTI_COMP
+	if (!zram->comp_algs[ZRAM_SECONDARY_COMP] &&
+	    default_recomp_alg && *default_recomp_alg &&
+	    zram->comp_algs[ZRAM_PRIMARY_COMP] &&
+	    strcmp(zram->comp_algs[ZRAM_PRIMARY_COMP], default_recomp_alg) != 0 &&
+	    zcomp_available_algorithm(default_recomp_alg)) {
+		char *recomp_alg = kstrdup(default_recomp_alg, GFP_KERNEL);
+		if (recomp_alg) {
+			comp_algorithm_set(zram, ZRAM_SECONDARY_COMP, recomp_alg);
+			pr_info("zram: auto-registered recomp_algorithm=%s prio=%d\n",
+				recomp_alg, ZRAM_SECONDARY_COMP);
+		}
+	}
+#endif
 	for (prio = 0; prio < ZRAM_MAX_COMPS; prio++) {
 		if (!zram->comp_algs[prio])
 			continue;

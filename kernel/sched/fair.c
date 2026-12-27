@@ -5283,10 +5283,14 @@ place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 		if (curr && curr->on_rq)
 			load += scale_load_down(curr->load.weight);
 
-		lag *= load + scale_load_down(se->load.weight);
-		if (WARN_ON_ONCE(!load))
-			load = 1;
-		lag = div_s64(lag, load);
+		if (lag) {
+			u64 abs_lag = (lag < 0) ? (u64)(-lag) : (u64)lag;
+			u64 num_w = (u64)load + scale_load_down(se->load.weight);
+			if (WARN_ON_ONCE(!load))
+				load = 1;
+			abs_lag = mul_u64_u64_div_u64(abs_lag, num_w, (u64)load);
+			lag = (lag < 0) ? -(s64)abs_lag : (s64)abs_lag;
+		}
 	}
 
 	se->vruntime = vruntime - lag;

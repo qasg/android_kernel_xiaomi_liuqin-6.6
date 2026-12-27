@@ -3,11 +3,18 @@ on early-init
     setprop vendor.usb.use_ffs_mtp 1
     setprop vendor.usb.controller a600000.dwc3
     setprop vendor.usb.rndis.func.name rndis
-    # s122: Bind mounts moved into liuqin-early-setup.sh (u:r:ksu:s0) to avoid Enforcing init mounton denials
+    # s122: Bind mounts moved into liuqin-early-setup.sh (u:r:liuqin_init:s0) to avoid Enforcing init mounton denials
     write /sys/module/firmware_class/parameters/path /dev/liuqin-fw
     setprop persist.sys.renderengine.retry 0
     setprop debug.renderengine.backend skiaglthreaded
     setprop debug.renderengine.vulkan false
+    setprop debug.hwui.renderer skiagl
+    setprop vendor.bluetooth.lhdc_codec.supported true
+    setprop persist.bluetooth.lhdc_codec.enabled true
+    setprop persist.bluetooth.a2dp.lhdc true
+    setprop persist.bluetooth.a2dp.lhdcv5 true
+    setprop persist.vendor.bluetooth.3rd.lhdcv5.support true
+    setprop persist.vendor.qcom.bluetooth.a2dp_offload_cap sbc-aptx-aptxtws-aptxhd-aac-ldac-aptxadaptiver2-lhdcv5
     setprop vendor.gralloc.disable_ubwc 0
 
 on property:ro.persistent_properties.ready=true
@@ -28,33 +35,32 @@ on init
     write /sys/module/firmware_class/parameters/path /dev/liuqin-fw
     symlink /dev/block/platform/soc/1d84000.ufshc /dev/block/bootdevice
     symlink /dev/block/platform/soc/1d84000.ufshc/by-name /dev/block/bootdevice/by-name
-    exec u:r:ksu:s0 root root -- /system/bin/mkdir -p /data/adb /data/adb/ksu /data/adb/modules
 
 service liuqin_pin_display /system/bin/sh /metadata/liuqin-pin-display.sh
     user root
     group root system graphics
-    seclabel u:r:ksu:s0
+    seclabel u:r:liuqin_init:s0
     disabled
     oneshot
 
 service liuqin_pin_display_watch /system/bin/sh /metadata/liuqin-pin-display.sh watch
     user root
     group root system graphics
-    seclabel u:r:ksu:s0
+    seclabel u:r:liuqin_init:s0
     disabled
     oneshot
 
 service liuqin_post_boot /system/bin/sh /metadata/liuqin-post-boot.sh
     user root
     group root system wakelock graphics
-    seclabel u:r:ksu:s0
+    seclabel u:r:liuqin_init:s0
     disabled
     oneshot
 
 service liuqin_ram_expansion /system/bin/sh /metadata/liuqin-ram-expansion.sh
     user root
     group root system
-    seclabel u:r:ksu:s0
+    seclabel u:r:liuqin_init:s0
     disabled
     oneshot
 
@@ -67,14 +73,14 @@ service cnss-daemon /vendor/bin/cnss-daemon -n -l
 service liuqin_patchprop /dev/liuqin-patchprop
     user root
     group root
-    seclabel u:r:ksu:s0
+    seclabel u:r:liuqin_init:s0
     disabled
     oneshot
 
 service liuqin_qcom_props /system/bin/sh /metadata/liuqin-qcom-props.sh
     user root
     group root
-    seclabel u:r:ksu:s0
+    seclabel u:r:liuqin_init:s0
     disabled
     oneshot
 
@@ -83,14 +89,14 @@ service liuqin_qcom_props /system/bin/sh /metadata/liuqin-qcom-props.sh
 service liuqin_wifi_init /system/bin/sh /metadata/liuqin-wifi-init.sh boot
     user root
     group root system wifi net_admin
-    seclabel u:r:ksu:s0
+    seclabel u:r:liuqin_init:s0
     disabled
     oneshot
 
 service liuqin_camera_init /system/bin/sh /metadata/liuqin-camera-init.sh
     user root
     group root system camera
-    seclabel u:r:ksu:s0
+    seclabel u:r:liuqin_init:s0
     disabled
     oneshot
 
@@ -99,14 +105,14 @@ service liuqin_camera_init /system/bin/sh /metadata/liuqin-camera-init.sh
 service liuqin_vintf_strip /system/bin/sh /metadata/liuqin-vintf-strip.sh
     user root
     group root system
-    seclabel u:r:ksu:s0
+    seclabel u:r:liuqin_init:s0
     disabled
     oneshot
 
 service liuqin_vcomm_v6fix /system/bin/sh /system/bin/liuqin-vcomm-v6fix.sh
     user root
     group root net_admin
-    seclabel u:r:ksu:s0
+    seclabel u:r:liuqin_init:s0
     oneshot
     disabled
 
@@ -118,21 +124,21 @@ service secureelement-hal_1_2 /vendor/bin/hw/vendor.qti.secure_element@1.2-servi
 service liuqin_early_setup /system/bin/sh /metadata/liuqin-early-setup.sh
     user root
     group root system shell usb
-    seclabel u:r:ksu:s0
+    seclabel u:r:liuqin_init:s0
     disabled
     oneshot
 
 service liuqin_start_slpi /system/bin/sh /metadata/liuqin-slpi.sh
     user root
     group root
-    seclabel u:r:ksu:s0
+    seclabel u:r:liuqin_init:s0
     disabled
     oneshot
 
 service liuqin_seed_sensors /system/bin/sh /metadata/liuqin-seed-sensors.sh
     user root
     group root system
-    seclabel u:r:ksu:s0
+    seclabel u:r:liuqin_init:s0
     disabled
     oneshot
 
@@ -159,60 +165,31 @@ on early-fs
 on post-fs
     chown media audio /sys/kernel/snd_card/card_state
     chown media audio /sys/kernel/aud_dev/state
-    setprop debug.sf.disable_client_composition_cache 0
-    setprop debug.sf.predict_hwc_composition_strategy 0
-    setprop debug.sf.enable_gl_backpressure 0
-    setprop debug.sf.early.app.duration 11000000
-    setprop debug.sf.early.sf.duration 6500000
-    setprop debug.sf.earlyGl.app.duration 11000000
-    setprop debug.sf.earlyGl.sf.duration 9500000
-    setprop debug.sf.late.app.duration 11000000
-    setprop debug.sf.late.sf.duration 6500000
-    setprop debug.sf.set_idle_timer_ms 6000
-    setprop log.tag.OplusAudioxEffect_AIDL W
-    setprop log.tag.SurfaceFlinger W
-    setprop log.tag.bt_device_interop W
 
 service liuqin_vndk33 /system/bin/sh /metadata/liuqin-vndk33.sh
     user root
     group root system
-    seclabel u:r:ksu:s0
+    seclabel u:r:liuqin_init:s0
     disabled
     oneshot
 
-on property:apexd.status=activated
-    exec_start liuqin_vndk33
-
 on property:apexd.status=ready
-    exec_start liuqin_vndk33
-
-on property:apex.all.ready=true
-    exec_start liuqin_vndk33
-
-on boot
     exec_start liuqin_vndk33
 
 on post-fs-data
     setprop debug.sf.enable_hwc_vds 0
     exec_start liuqin_vndk33
-    rm /cache/recovery/opex_update
-    rm /data/cache/recovery/opex_update
-    exec u:r:ksu:s0 root root -- /system/bin/rm -f /cache/recovery/opex_update /data/cache/recovery/opex_update
+    exec u:r:liuqin_init:s0 root root -- /system/bin/rm -f /cache/recovery/opex_update /data/cache/recovery/opex_update
     copy /metadata/patchprop /dev/liuqin-patchprop
     chmod 0755 /dev/liuqin-patchprop
-    exec u:r:ksu:s0 root root -- /system/bin/sh -c "/system/bin/chcon u:object_r:system_file:s0 /dev/liuqin-patchprop"
+    exec u:r:liuqin_init:s0 root root -- /system/bin/sh -c "/system/bin/chcon u:object_r:system_file:s0 /dev/liuqin-patchprop"
     exec_start liuqin_patchprop
     exec_start liuqin_qcom_props
-    chown bluetooth system /dev/ttyHS0
-    chmod 0660 /dev/ttyHS0
-    chown bluetooth net_bt /sys/class/rfkill/rfkill0/state
-    chown bluetooth net_bt /sys/class/rfkill/rfkill0/type
-    start installd
 
 service liuqin_mount_deadline /system/bin/sh /metadata/liuqin-mount-deadline.sh
     user root
     group root
-    seclabel u:r:ksu:s0
+    seclabel u:r:liuqin_init:s0
     disabled
     oneshot
 
@@ -228,7 +205,7 @@ on late-fs && property:sys.liuqin.userdata_probe=1
     swapon_all /metadata/liuqin-userdata.fstab
 
 on late-fs
-    exec u:r:ksu:s0 root root -- /system/bin/sh /metadata/liuqin-userdata-probe.sh
+    exec u:r:liuqin_init:s0 root root -- /system/bin/sh /metadata/liuqin-userdata-probe.sh
 
 
 
@@ -246,24 +223,18 @@ on early-boot
     setprop debug.sf.earlyGl.sf.duration 9500000
     setprop debug.sf.late.app.duration 11000000
     setprop debug.sf.late.sf.duration 6500000
-    setprop debug.sf.set_idle_timer_ms 6000
+    setprop debug.sf.set_idle_timer_ms 3000
     setprop log.tag.OplusAudioxEffect_AIDL W
     setprop log.tag.SurfaceFlinger W
     setprop log.tag.bt_device_interop W
     setprop debug.liuqin.camera.ready 0
     chown system system /sys/class/backlight/panel0-backlight/brightness
-    exec u:r:ksu:s0 root root -- /system/bin/rm -f /cache/recovery/opex_update /data/cache/recovery/opex_update
     exec_start liuqin_patchprop
     exec_start liuqin_qcom_props
     exec_start liuqin_seed_sensors
     start liuqin_start_slpi
-    chown bluetooth system /dev/ttyHS0
-    chmod 0660 /dev/ttyHS0
-    start installd
 
 on boot
-    exec u:r:ksu:s0 root root -- /system/bin/rm -f /cache/recovery/opex_update /data/cache/recovery/opex_update
-    exec_start liuqin_patchprop
     stop vendor.camera-provider-2-7
     write /dev/cpuset/audio-app/cpus 1-2
     write /sys/block/sda/queue/scheduler mq-deadline
@@ -305,15 +276,14 @@ on shutdown
     stop rebootdetectcapture
     write /sys/module/frpc_adsprpc/parameters/skip_adsp_release_on_shutdown Y
     stop liuqin_pin_display_watch
-    exec u:r:ksu:s0 root root -- /system/bin/sh /metadata/liuqin-shutdown-bl.sh
 
 
 on property:sys.hans.enable=*
     start liuqin_pin_display
 
 on post-fs-data
-    exec u:r:ksu:s0 root root -- /system/bin/sh -c "/system/bin/chcon u:object_r:system_file:s0 /metadata/QPerformance.jar"
-    exec u:r:ksu:s0 root root -- /system/bin/sh -c "/system/bin/chcon u:object_r:vendor_configs_file:s0 /metadata/camxoverridesettings.txt /metadata/liuqin-userdata.fstab"
+    exec u:r:liuqin_init:s0 root root -- /system/bin/sh -c "/system/bin/chcon u:object_r:system_file:s0 /metadata/QPerformance.jar"
+    exec u:r:liuqin_init:s0 root root -- /system/bin/sh -c "/system/bin/chcon u:object_r:vendor_configs_file:s0 /metadata/camxoverridesettings.txt /metadata/liuqin-userdata.fstab"
 
 on property:sys.boot_completed=1
     chown media audio /sys/kernel/aud_dev/state
@@ -349,16 +319,49 @@ on property:sys.oplus.nandswap.init=true
 on property:init.svc.init.oplus.nandswap.sh=stopped
     start liuqin_ram_expansion
 
-service liuqin_live_kmsg /system/bin/sh /metadata/liuqin-live-kmsg.sh
-    user root
-    group root log
-    seclabel u:r:ksu:s0
-    disabled
-    oneshot
 
 # s204: Keep RenderEngine blur cache, predict_hwc=0, and responsive GPU wakeup across blur levels
 on property:persist.sys.liuqin.blur_level=low
     setprop debug.renderengine.blur_cache 1
     setprop debug.sf.predict_hwc_composition_strategy 0
 
-on property:sys.boot_completed=1 && property:persist.sys.liuqin.blur_level=*
+
+# s228: Event-driven ZRAM cold-page ZSTD recompression (no polling / no alarmtimer)
+service liuqin_zram_recomp /system/bin/sh /metadata/liuqin-zram-recomp.sh
+    user root
+    group root system
+    seclabel u:r:liuqin_init:s0
+    disabled
+    oneshot
+
+on property:persist.sys.liuqin.zram_recomp=force
+    start liuqin_zram_recomp
+
+# s231: Apply proven P1-R2 memory/F2FS/UFS tunables after kswapd_profile & nandswap (oneshot, zero polling)
+service liuqin_p1_tune /system/bin/sh /metadata/liuqin-p1-tune.sh
+    user root
+    group root system
+    seclabel u:r:liuqin_init:s0
+    disabled
+    oneshot
+
+on property:sys.boot_completed=1
+    start liuqin_p1_tune
+
+on property:init.svc.oplus_kswapd_profile=stopped
+    start liuqin_p1_tune
+
+on property:init.svc.init.oplus.nandswap.sh=stopped
+    start liuqin_p1_tune
+
+
+# s236: Cut IPS backlight right after rbootanim part0 fades out (eliminates busy-shutdown gray screen)
+service liuqin_rboot_bl /system/bin/sh /metadata/liuqin-rboot-bl.sh
+    user root
+    group root system graphics
+    seclabel u:r:liuqin_init:s0
+    disabled
+    oneshot
+
+on property:init.svc.rbootanim=running
+    start liuqin_rboot_bl

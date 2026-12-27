@@ -1243,7 +1243,7 @@ static int kgsl_release(struct inode *inodep, struct file *filep)
 static int kgsl_open_device(struct kgsl_device *device)
 {
 	int result = 0;
-	pr_info("kgsl: kgsl_open_device Enter\n");
+	pr_debug("kgsl: kgsl_open_device Enter\n");
 	mutex_lock(&device->mutex);
 	if (device->open_count == 0) {
 		result = device->ftbl->first_open(device);
@@ -1253,7 +1253,7 @@ static int kgsl_open_device(struct kgsl_device *device)
 	device->open_count++;
 out:
 	mutex_unlock(&device->mutex);
-	pr_info("kgsl: kgsl_open_device Exit\n");
+	pr_debug("kgsl: kgsl_open_device Exit\n");
 	return result;
 }
 

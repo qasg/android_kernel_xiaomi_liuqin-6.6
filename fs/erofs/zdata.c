@@ -1101,12 +1101,11 @@ out:
 static bool z_erofs_is_sync_decompress(struct erofs_sb_info *sbi,
 				       unsigned int readahead_pages)
 {
-	/* auto: enable for read_folio, disable for readahead */
-	if ((sbi->opt.sync_decompress == EROFS_SYNC_DECOMPRESS_AUTO) &&
-	    !readahead_pages)
-		return true;
-
-	if ((sbi->opt.sync_decompress == EROFS_SYNC_DECOMPRESS_FORCE_ON) &&
+	/* s228: inline sync decompress for read_folio & small readahead (<=max_sync_decompress_pages) */
+	if (sbi->opt.sync_decompress == EROFS_SYNC_DECOMPRESS_FORCE_OFF)
+		return false;
+	if ((sbi->opt.sync_decompress == EROFS_SYNC_DECOMPRESS_AUTO ||
+	     sbi->opt.sync_decompress == EROFS_SYNC_DECOMPRESS_FORCE_ON) &&
 	    (readahead_pages <= sbi->opt.max_sync_decompress_pages))
 		return true;
 

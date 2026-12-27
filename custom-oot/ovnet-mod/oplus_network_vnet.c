@@ -131,29 +131,13 @@ static void del_if_map_by_ovnet(u32 ovnet_if)
 	spin_unlock_bh(&s_if_lock);
 }
 
-static u32 lookup_ovnet_by_orig(u32 orig_if)
-{
-	u32 ovnet_if = 0;
-	int i;
-
-	spin_lock(&s_if_lock);
-	for (i = 0; i < OVNET_MAX_IF_MAP; i++) {
-		if (s_if_map[i].orig_ifindex == orig_if) {
-			ovnet_if = s_if_map[i].ovnet_ifindex;
-			break;
-		}
-	}
-	spin_unlock(&s_if_lock);
-	return ovnet_if;
-}
-
 static unsigned int ovnet_dev_ingress_hook(void *priv_arg,
 					   struct sk_buff *skb,
 					   const struct nf_hook_state *state)
 {
-	u32 ovnet_ifindex;
-	struct net_device *ovnet_dev;
+	struct net_device *ovnet_dev = priv_arg;
 	struct ovnet_priv *priv;
+	__be32 peer_v4;
 	int ret;
 
 	if (unlikely(s_debug))
@@ -161,23 +145,10 @@ static unsigned int ovnet_dev_ingress_hook(void *priv_arg,
 			skb ? skb->skb_iif : -1,
 			skb ? ntohs(skb->protocol) : 0);
 
-	if (!s_enable || !skb || !skb->dev || !skb->skb_iif)
-		return NF_ACCEPT;
-
-	ovnet_ifindex = lookup_ovnet_by_orig(skb->skb_iif);
-	if (!ovnet_ifindex)
+	if (unlikely(!s_enable || !skb || !skb->dev || !ovnet_dev))
 		return NF_ACCEPT;
 
 	rcu_read_lock();
-	ovnet_dev = dev_get_by_index_rcu(dev_net(skb->dev), ovnet_ifindex);
-	if (!ovnet_dev) {
-		rcu_read_unlock();
-		if (unlikely(s_debug))
-			pr_info("OVNET: cannot find redirect device for %u\n",
-				ovnet_ifindex);
-		return NF_ACCEPT;
-	}
-
 	priv = netdev_priv(ovnet_dev);
 
 	if (skb->protocol == htons(ETH_P_IP)) {
@@ -188,10 +159,11 @@ static unsigned int ovnet_dev_ingress_hook(void *priv_arg,
 			return NF_ACCEPT;
 		}
 		iph = ip_hdr(skb);
+		peer_v4 = READ_ONCE(priv->peer_v4);
 		if (!iph || iph->saddr == 0 ||
 		    iph->daddr == htonl(INADDR_BROADCAST) ||
-		    (priv->peer_v4 &&
-		     ((iph->saddr ^ priv->peer_v4) & OVNET_PREFIX_MASK_V4) == 0)) {
+		    (peer_v4 &&
+		     ((iph->saddr ^ peer_v4) & OVNET_PREFIX_MASK_V4) == 0)) {
 			if (unlikely(s_debug))
 				pr_info("OVNET: recv v4 skb is local (%pI4 -> %pI4)\n",
 					&iph->saddr, &iph->daddr);
@@ -223,11 +195,11 @@ static unsigned int ovnet_dev_ingress_hook(void *priv_arg,
 
 	skb->dev = ovnet_dev;
 	skb->skb_iif = ovnet_dev->ifindex;
-	ovnet_dev->stats.rx_packets++;
-	ovnet_dev->stats.rx_bytes += skb->len;
-	rcu_read_unlock();
+	dev_sw_netstats_rx_add(ovnet_dev, skb->len);
 
 	ret = netif_receive_skb_core(skb);
+	rcu_read_unlock();
+
 	if (unlikely(s_debug))
 		pr_info("OVNET: netif_receive_skb_core return %d\n", ret);
 
@@ -292,6 +264,7 @@ static int ovnet_register_dev(struct net_device *dev, u32 bind_if)
 
 	memset(&priv->nf_ops, 0, sizeof(priv->nf_ops));
 	priv->nf_ops.hook = ovnet_dev_ingress_hook;
+	priv->nf_ops.priv = dev;
 	priv->nf_ops.dev = bind_dev;
 	priv->nf_ops.pf = NFPROTO_NETDEV;
 	priv->nf_ops.hooknum = NF_NETDEV_INGRESS;
@@ -384,8 +357,7 @@ static netdev_tx_t ovnet_xmit(struct sk_buff *skb, struct net_device *dev)
 					&iph->daddr);
 			dst = iph->daddr;
 		} else {
-			dev->stats.tx_packets++;
-			dev->stats.tx_bytes += skb->len;
+			dev_sw_netstats_tx_add(dev, 1, skb->len);
 			dst = priv->peer_v4;
 		}
 
@@ -418,8 +390,7 @@ static netdev_tx_t ovnet_xmit(struct sk_buff *skb, struct net_device *dev)
 		    memcmp(&ip6h->daddr, &priv->peer_v6, 8) == 0) {
 			dst6 = ip6h->daddr;
 		} else {
-			dev->stats.tx_packets++;
-			dev->stats.tx_bytes += skb->len;
+			dev_sw_netstats_tx_add(dev, 1, skb->len);
 			dst6 = priv->peer_v6;
 		}
 
@@ -450,6 +421,7 @@ static const struct net_device_ops ovnet_netdev_ops = {
 	.ndo_stop = ovnet_close,
 	.ndo_start_xmit = ovnet_xmit,
 	.ndo_validate_addr = ovnet_validate_addr,
+	.ndo_get_stats64 = dev_get_tstats64,
 };
 
 static void ovnet_dev_free(struct net_device *dev)
@@ -480,6 +452,7 @@ static void ovnet_setup(struct net_device *dev)
 
 	eth_hw_addr_random(dev);
 
+	dev->pcpu_stat_type = NETDEV_PCPU_STAT_TSTATS;
 	dev->needs_free_netdev = true;
 	dev->priv_destructor = ovnet_dev_free;
 }
@@ -534,7 +507,7 @@ static int ovnet_newlink(struct net *src_net, struct net_device *dev,
 	}
 
 	if (data[IFLA_OVNET_PEER_V4]) {
-		priv->peer_v4 = nla_get_in_addr(data[IFLA_OVNET_PEER_V4]);
+		WRITE_ONCE(priv->peer_v4, nla_get_in_addr(data[IFLA_OVNET_PEER_V4]));
 		pr_info("OVNET: recv peer v4 addr %pI4\n", &priv->peer_v4);
 	}
 
@@ -576,7 +549,7 @@ static int ovnet_changelink(struct net_device *dev, struct nlattr *tb[],
 	}
 
 	if (data[IFLA_OVNET_PEER_V4]) {
-		priv->peer_v4 = nla_get_in_addr(data[IFLA_OVNET_PEER_V4]);
+		WRITE_ONCE(priv->peer_v4, nla_get_in_addr(data[IFLA_OVNET_PEER_V4]));
 		pr_info("OVNET: recv peer v4 addr %pI4\n", &priv->peer_v4);
 	}
 

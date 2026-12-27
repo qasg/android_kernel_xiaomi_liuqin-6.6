@@ -52,7 +52,6 @@
 // clang-format off
 #define FPC_GPIO_NO_DEFAULT				-1
 #define FPC_TTW_HOLD_TIME				2000
-#define FP_UNLOCK_REJECTION_TIMEOUT		(FPC_TTW_HOLD_TIME - 500)
 
 #define RESET_LOW_SLEEP_MIN_US			5000
 #define RESET_LOW_SLEEP_MAX_US			(RESET_LOW_SLEEP_MIN_US + 100)
@@ -94,7 +93,7 @@ struct fpc1020_data {
 	bool vreg_load_set;
 
 	struct wakeup_source *ttw_wl;
-	struct wakeup_source screen_wl;
+	spinlock_t ttw_lock;
 	int irq_gpio;
 	int rst_gpio;
 	int irq;
@@ -448,11 +447,13 @@ static ssize_t regulator_enable_set(struct device *dev,
 {
 	struct fpc1020_data *fpc1020 = dev_get_drvdata(dev);
 	char op;
+	char trailing;
 	char name[16];
-	int rc;
+	int rc, n;
 	bool enable;
 
-	if (NUM_PARAMS_REG_ENABLE_SET != sscanf(buf, "%15[^,],%c", name, &op))
+	n = sscanf(buf, "%15[^,],%c %c", name, &op, &trailing);
+	if (n != NUM_PARAMS_REG_ENABLE_SET)
 		return -EINVAL;
 	if (op == 'e')
 		enable = true;
@@ -851,22 +852,27 @@ static ssize_t handle_wakelock_cmd(struct device *dev,
 		goto out;
 	}
 	received = atomic_read(&fpc1020->nbr_irqs_received);
-	if (sysfs_streq(buf, RELEASE_WAKELOCK_W_V)) {
-		if (fpc1020->nbr_irqs_received_counter_start ==
-		    received) {
+	{
+		unsigned long flags;
+		if (sysfs_streq(buf, RELEASE_WAKELOCK_W_V)) {
+			spin_lock_irqsave(&fpc1020->ttw_lock, flags);
+			received = atomic_read(&fpc1020->nbr_irqs_received);
+			if (fpc1020->nbr_irqs_received_counter_start == received)
+				__pm_relax(fpc1020->ttw_wl);
+			else
+				dev_dbg(dev, "Ignore releasing of wakelock %d != %d",
+					fpc1020->nbr_irqs_received_counter_start, received);
+			spin_unlock_irqrestore(&fpc1020->ttw_lock, flags);
+		} else if (sysfs_streq(buf, RELEASE_WAKELOCK)) {
+			spin_lock_irqsave(&fpc1020->ttw_lock, flags);
 			__pm_relax(fpc1020->ttw_wl);
+			spin_unlock_irqrestore(&fpc1020->ttw_lock, flags);
+		} else if (sysfs_streq(buf, START_IRQS_RECEIVED_CNT)) {
+			fpc1020->nbr_irqs_received_counter_start = received;
 		} else {
-			dev_dbg(dev, "Ignore releasing of wakelock %d != %d",
-				fpc1020->nbr_irqs_received_counter_start,
-				received);
+			ret = -EINVAL;
 		}
-	} else if (sysfs_streq(buf, RELEASE_WAKELOCK)) {
-		__pm_relax(fpc1020->ttw_wl);
-	} else if (sysfs_streq(buf, START_IRQS_RECEIVED_CNT)) {
-		fpc1020->nbr_irqs_received_counter_start =
-			received;
-	} else
-		ret = -EINVAL;
+	}
 out:
 	mutex_unlock(&fpc1020->lock);
 
@@ -1004,8 +1010,11 @@ static irqreturn_t fpc1020_irq_handler(int irq, void *handle)
 	if (READ_ONCE(fpc1020->removing))
 		return IRQ_HANDLED;
 	if (atomic_read(&fpc1020->wakeup_enabled)) {
+		unsigned long flags;
+		spin_lock_irqsave(&fpc1020->ttw_lock, flags);
 		atomic_inc(&fpc1020->nbr_irqs_received);
 		__pm_wakeup_event(fpc1020->ttw_wl, FPC_TTW_HOLD_TIME);
+		spin_unlock_irqrestore(&fpc1020->ttw_lock, flags);
 	}
 
 	sysfs_notify(&fpc1020->dev->kobj, NULL, dev_attr_irq.attr.name);
@@ -1078,7 +1087,7 @@ static int fpc_check_panel(struct fpc1020_data *fpc1020, struct device_node *np)
 			fpc1020->active_panel = NULL;
 			if (PTR_ERR(panel) == -EPROBE_DEFER || error != -EPROBE_DEFER)
 				error = PTR_ERR(panel);
-			pr_info("%s:active_panel = NULL\n", __func__);
+			pr_debug("%s:active_panel = NULL\n", __func__);
 		}
 	}
 	return error;
@@ -1295,6 +1304,7 @@ static int fpc1020_probe(struct platform_device *pdev)
 	if (rc)
 		goto fail;
 
+	spin_lock_init(&fpc1020->ttw_lock);
 	fpc1020->ttw_wl = wakeup_source_register(dev, "fpc_ttw_wl");
 	if (!fpc1020->ttw_wl) {
 		rc = -ENOMEM;

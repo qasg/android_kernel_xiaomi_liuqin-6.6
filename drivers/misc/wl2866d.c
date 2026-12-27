@@ -88,14 +88,17 @@ void clear_use_count(int val)
 
 int wl2866d_camera_power_down_all(void)
 {
-	int ret = -1;
-	ret = wl2866d_i2c_write(camera_chip, wl2866d_on_config[VOL_ENABLE].reg,
-				0); //bit1
-	clear_use_count(0);
-	if (ret < 0) {
-		pr_err("wl2866d set enable failed\n");
-		return ret;
+	int ret = -ENODEV;
+	mutex_lock(&wl2866d_mutex);
+	if (!camera_chip) {
+		mutex_unlock(&wl2866d_mutex);
+		return -ENODEV;
 	}
+	ret = wl2866d_i2c_write(camera_chip, wl2866d_on_config[VOL_ENABLE].reg, 0);
+	clear_use_count(0);
+	mutex_unlock(&wl2866d_mutex);
+	if (ret < 0)
+		pr_err("wl2866d set enable failed\n");
 	return ret;
 }
 
@@ -110,19 +113,23 @@ int wl2866d_camera_power_up(int out_iotype, int out_delay)
 {
 	int ret = -1;
 	unsigned char reg_val = 0;
-	uint16_t wl2866_time_delay = 0;
-	int wl2866_iotype = -1;
-	wl2866_iotype = out_iotype - 13;
-	if (camera_chip == NULL) {
-		pr_err("wl2866d probe fail the camera_chip is NULL\n");
-		return ret;
+	unsigned int wl2866_time_delay = 0;
+	int wl2866_iotype = out_iotype - 13;
+	if (wl2866_iotype < OUT_DVDD1 || wl2866_iotype >= ARRAY_SIZE(wl2866d_use_count)) {
+		pr_err("wl2866d invalid power_up iotype=%d\n", wl2866_iotype);
+		return -EINVAL;
 	}
 
 	mutex_lock(&wl2866d_mutex);
-	atomic_inc(&wl2866d_use_count[wl2866_iotype]);
-	if (atomic_read(&wl2866d_use_count[wl2866_iotype]) > 1) {
-		pr_err("wl2866_iotype:%d power up %d times, do nothing\n",
-		       wl2866_iotype, atomic_read(&wl2866d_use_count[wl2866_iotype]));
+	if (camera_chip == NULL) {
+		mutex_unlock(&wl2866d_mutex);
+		pr_err("wl2866d probe fail the camera_chip is NULL\n");
+		return -ENODEV;
+	}
+	if (atomic_read(&wl2866d_use_count[wl2866_iotype]) >= 1) {
+		atomic_inc(&wl2866d_use_count[wl2866_iotype]);
+		pr_debug("wl2866_iotype:%d power up %d times, do nothing\n",
+			 wl2866_iotype, atomic_read(&wl2866d_use_count[wl2866_iotype]));
 		mutex_unlock(&wl2866d_mutex);
 		return 0;
 	}
@@ -279,14 +286,14 @@ int wl2866d_camera_power_up(int out_iotype, int out_delay)
 		pr_err("wl2866d unknown port!!!\n");
 		break;
 	}
-	//if wl2866 exit, xml powerUpSequence delayMs now mean delay time
-	wl2866_time_delay = DELAY_SETP * (out_delay);
-	if (MAX_DELAY_TIME < wl2866_time_delay) {
-		wl2866_time_delay = MAX_DELAY_TIME;
+	if (ret >= 0)
+		atomic_inc(&wl2866d_use_count[wl2866_iotype]);
+	if (out_delay > 0) {
+		wl2866_time_delay = min_t(unsigned int, (unsigned int)out_delay * DELAY_SETP, MAX_DELAY_TIME);
+		usleep_range(wl2866_time_delay, wl2866_time_delay + 100);
 	}
-	usleep_range(wl2866_time_delay, wl2866_time_delay + 100);
-	pr_err("wl2866d result = %d, wl2866d_iotype = %d, wl2866_time_delay is %d\n",
-	       ret, wl2866_iotype, wl2866_time_delay);
+	pr_debug("wl2866d power_up result = %d, iotype = %d, delay = %u\n",
+		 ret, wl2866_iotype, wl2866_time_delay);
 	return ret;
 }
 EXPORT_SYMBOL(wl2866d_camera_power_up);
@@ -295,15 +302,22 @@ int wl2866d_camera_power_down(int out_iotype, int out_delay)
 {
 	int ret = -1;
 	unsigned char reg_val = 0;
-	uint16_t wl2866_time_delay = 0;
-	int wl2866_iotype = -1;
-	wl2866_iotype = out_iotype - 13;
+	unsigned int wl2866_time_delay = 0;
+	int wl2866_iotype = out_iotype - 13;
+	if (wl2866_iotype < OUT_DVDD1 || wl2866_iotype >= ARRAY_SIZE(wl2866d_use_count)) {
+		pr_err("wl2866d invalid power_down iotype=%d\n", wl2866_iotype);
+		return -EINVAL;
+	}
 
 	mutex_lock(&wl2866d_mutex);
-	atomic_dec(&wl2866d_use_count[wl2866_iotype]);
-	if (atomic_read(&wl2866d_use_count[wl2866_iotype]) > 0) {
-		pr_err("wl2866_iotype:%d already have %d users, skip power down\n",
-		       wl2866_iotype, atomic_read(&wl2866d_use_count[wl2866_iotype]));
+	if (camera_chip == NULL) {
+		mutex_unlock(&wl2866d_mutex);
+		return -ENODEV;
+	}
+	if (atomic_read(&wl2866d_use_count[wl2866_iotype]) > 1) {
+		atomic_dec(&wl2866d_use_count[wl2866_iotype]);
+		pr_debug("wl2866_iotype:%d already have %d users, skip power down\n",
+			 wl2866_iotype, atomic_read(&wl2866d_use_count[wl2866_iotype]));
 		mutex_unlock(&wl2866d_mutex);
 		return 0;
 	}
@@ -419,14 +433,14 @@ int wl2866d_camera_power_down(int out_iotype, int out_delay)
 		pr_err("wl2866d unknown camera!!!\n");
 		break;
 	}
-	//if wl2866 exit, xml powerUpSequence delayMs now mean delay time
-	wl2866_time_delay = DELAY_SETP * (out_delay);
-	if (MAX_DELAY_TIME < wl2866_time_delay) {
-		wl2866_time_delay = MAX_DELAY_TIME;
+	if (ret >= 0 && atomic_read(&wl2866d_use_count[wl2866_iotype]) > 0)
+		atomic_dec(&wl2866d_use_count[wl2866_iotype]);
+	if (out_delay > 0) {
+		wl2866_time_delay = min_t(unsigned int, (unsigned int)out_delay * DELAY_SETP, MAX_DELAY_TIME);
+		usleep_range(wl2866_time_delay, wl2866_time_delay + 100);
 	}
-	usleep_range(wl2866_time_delay, wl2866_time_delay + 100);
-	pr_err("wl2866d result = %d, wl2866d_iotype = %d, wl2866_time_delay is %d\n",
-	       ret, wl2866_iotype, wl2866_time_delay);
+	pr_debug("wl2866d power_down result = %d, iotype = %d, delay = %u\n",
+		 ret, wl2866_iotype, wl2866_time_delay);
 	return ret;
 }
 EXPORT_SYMBOL(wl2866d_camera_power_down);
@@ -529,9 +543,10 @@ static ssize_t wl2866d_out_dvdd2_show(struct device *dev,
 {
 	struct wl2866d_chip *chip = dev_get_drvdata(dev);
 	unsigned char reg_val = 0;
-
-	wl2866d_i2c_read(chip, wl2866d_on_config[OUT_DVDD1].reg, &reg_val);
-	return snprintf(buf, 10, "%d\n", reg_val);
+	int ret = wl2866d_i2c_read(chip, wl2866d_on_config[OUT_DVDD2].reg, &reg_val);
+	if (ret < 0)
+		return ret;
+	return sysfs_emit(buf, "%d\n", reg_val);
 }
 
 static ssize_t wl2866d_out_dvdd2_store(struct device *dev,
@@ -546,7 +561,7 @@ static ssize_t wl2866d_out_dvdd2_store(struct device *dev,
 	if (ret < 0)
 		return ret;
 
-	ret = wl2866d_i2c_write(chip, wl2866d_on_config[OUT_DVDD1].reg,
+	ret = wl2866d_i2c_write(chip, wl2866d_on_config[OUT_DVDD2].reg,
 				reg_val);
 	if (ret < 0) {
 		pr_err("wl2866d open dvdd2 failed\n");
@@ -809,22 +824,11 @@ static int wl2866d_enable_power(struct wl2866d_chip *chip)
 	return 0;
 
 unset_vin2:
-	ret = regulator_set_voltage(chip->vin2, 0, VIN2_3P3_VOL_MAX);
-	if (ret)
-		dev_err(chip->dev, "Unable to set (0) voltage for vin2:%d\n",
-			ret);
-
+	regulator_set_voltage(chip->vin2, 0, VIN2_3P3_VOL_MAX);
 disable_vin1:
-	ret = regulator_disable(chip->vin1);
-	if (ret)
-		dev_err(chip->dev, "Unable to disable vin1:%d\n", ret);
-
+	regulator_disable(chip->vin1);
 unset_vin1:
-	ret = regulator_set_voltage(chip->vin1, 0, VIN1_1P35_VOL_MAX);
-	if (ret)
-		dev_err(chip->dev, "Unable to set (0) voltage for vin1:%d\n",
-			ret);
-
+	regulator_set_voltage(chip->vin1, 0, VIN1_1P35_VOL_MAX);
 put_vin1:
 	return ret;
 }
@@ -972,8 +976,14 @@ static void wl2866d_remove(struct i2c_client *client)
 {
 	struct wl2866d_chip *chip = i2c_get_clientdata(client);
 
-	devm_kfree(chip->dev, chip);
-	chip = NULL;
+	sysfs_remove_group(&client->dev.kobj, &wl2866d_attribute_group);
+	mutex_lock(&wl2866d_mutex);
+	if (camera_chip == chip)
+		camera_chip = NULL;
+	clear_use_count(0);
+	mutex_unlock(&wl2866d_mutex);
+	if (chip)
+		wl2866d_disable_power(chip);
 }
 
 #ifdef CONFIG_PM_SLEEP

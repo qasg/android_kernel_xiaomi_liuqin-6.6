@@ -110,14 +110,21 @@ struct touch_mode_attribute {
 	enum touch_mode touch_mode;
 };
 
+static DEFINE_MUTEX(interfaces_lock);
+
 int register_xiaomi_touch_client(enum touch_id touch_id,
 				 struct xiaomi_touch_interface *interface)
 {
-	if (touch_id >= TOUCH_ID_NUM || interfaces[touch_id])
+	int ret = 0;
+	if (touch_id >= TOUCH_ID_NUM)
 		return -EINVAL;
-	interfaces[touch_id] = interface;
-
-	return 0;
+	mutex_lock(&interfaces_lock);
+	if (interfaces[touch_id])
+		ret = -EINVAL;
+	else
+		interfaces[touch_id] = interface;
+	mutex_unlock(&interfaces_lock);
+	return ret;
 }
 EXPORT_SYMBOL_GPL(register_xiaomi_touch_client);
 
@@ -125,8 +132,9 @@ int unregister_xiaomi_touch_client(enum touch_id touch_id)
 {
 	if (touch_id >= TOUCH_ID_NUM)
 		return -EINVAL;
+	mutex_lock(&interfaces_lock);
 	interfaces[touch_id] = NULL;
-
+	mutex_unlock(&interfaces_lock);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(unregister_xiaomi_touch_client);
@@ -214,23 +222,29 @@ static void oneshot_sensor_update_driver(enum touch_id touch_id, bool enabled,
 	int i;
 	struct xiaomi_touch_interface *interface;
 
+	mutex_lock(&interfaces_lock);
 	interface = interfaces[touch_id];
 	if (!interface || !interface->get_mode_value ||
-	    !interface->set_mode_value)
+	    !interface->set_mode_value) {
+		mutex_unlock(&interfaces_lock);
 		return;
+	}
 
 	for (i = 0; i < ONESHOT_SENSOR_TYPE_NUM; i++) {
 		int requested_value =
 			enabled ? atomic_read(&requested_state[i]) : 0;
-		if (atomic_xchg(&oneshot_sensor_enabled[touch_id][i], requested_value) !=
+		if (atomic_read(&oneshot_sensor_enabled[touch_id][i]) !=
 		    requested_value) {
 			pr_debug("setting mode %d to %d!\n", i,
 				 requested_value);
-			interface->set_mode_value(interface->private,
-						  oneshot_sensor_map[i]->mode,
-						  requested_value);
+			if (!interface->set_mode_value(interface->private,
+						       oneshot_sensor_map[i]->mode,
+						       requested_value))
+				atomic_set(&oneshot_sensor_enabled[touch_id][i],
+					   requested_value);
 		}
 	}
+	mutex_unlock(&interfaces_lock);
 }
 
 static void oneshot_sensor_enable_handler(struct work_struct *work)
@@ -372,11 +386,17 @@ static int touch_mode_get(enum touch_mode mode)
 		break;
 	}
 
-	interface = interfaces[active_touch_id];
-	if (!interface || !interface->get_mode_value)
-		return -EFAULT;
-
-	return interface->get_mode_value(interface->private, mode);
+	{
+		int ret;
+		mutex_lock(&interfaces_lock);
+		interface = interfaces[active_touch_id];
+		if (!interface || !interface->get_mode_value)
+			ret = -ENODEV;
+		else
+			ret = interface->get_mode_value(interface->private, mode);
+		mutex_unlock(&interfaces_lock);
+		return ret;
+	}
 }
 
 static int touch_mode_set(enum touch_mode mode, int value)
@@ -418,13 +438,17 @@ static int touch_mode_set(enum touch_mode mode, int value)
 		break;
 	}
 
-	interface = interfaces[active_touch_id];
-	if (!interface || !interface->set_mode_value)
-		return -EFAULT;
-
-	interface->set_mode_value(interface->private, mode, value);
-
-	return 0;
+	{
+		int ret;
+		mutex_lock(&interfaces_lock);
+		interface = interfaces[active_touch_id];
+		if (!interface || !interface->set_mode_value)
+			ret = -ENODEV;
+		else
+			ret = interface->set_mode_value(interface->private, mode, value);
+		mutex_unlock(&interfaces_lock);
+		return ret;
+	}
 }
 
 static ssize_t touch_mode_show(struct device *dev,
@@ -534,23 +558,28 @@ static long xiaomi_touch_legacy_ioctl(unsigned int cmd, unsigned long arg)
 	if (copy_from_user(&request, (void __user *)arg, sizeof(request)))
 		return -EFAULT;
 
-	mutex_lock(&modedata_lock);
-	if (!vendor_modedata) {
-		ret = -ENODEV;
-	} else if (_IOC_NR(cmd) == XIAOMI_LEGACY_TOUCH_SET) {
-		ret = vendor_modedata->set_mode_value(request.mode,
-						      request.value);
-	} else {
-		ret = vendor_modedata->get_mode_value(request.mode,
-						      _IOC_NR(cmd));
-		if (ret >= 0) {
-			/* The vendor HAL reads the result from the first word. */
-			request.touch_id = ret;
-			ret = copy_to_user((void __user *)arg, &request,
-					   sizeof(request)) ? -EFAULT : 0;
+	{
+		bool need_copy = false;
+		mutex_lock(&modedata_lock);
+		if (!vendor_modedata) {
+			ret = -ENODEV;
+		} else if (_IOC_NR(cmd) == XIAOMI_LEGACY_TOUCH_SET) {
+			ret = vendor_modedata->set_mode_value(request.mode,
+							      request.value);
+		} else {
+			ret = vendor_modedata->get_mode_value(request.mode,
+							      _IOC_NR(cmd));
+			if (ret >= 0) {
+				/* The vendor HAL reads the result from the first word. */
+				request.touch_id = ret;
+				need_copy = true;
+				ret = 0;
+			}
 		}
+		mutex_unlock(&modedata_lock);
+		if (need_copy && copy_to_user((void __user *)arg, &request, sizeof(request)))
+			ret = -EFAULT;
 	}
-	mutex_unlock(&modedata_lock);
 
 	return ret;
 }
@@ -578,9 +607,9 @@ static long xiaomi_touch_dev_ioctl(struct file *file, unsigned int cmd,
 		request.value = touch_mode_get(request.mode);
 		if (request.value < 0)
 			retval = -EINVAL;
-		else
-			retval = copy_to_user((int __user *)arg, &request,
-					      sizeof(request));
+		else if (copy_to_user((int __user *)arg, &request,
+				      sizeof(request)))
+			retval = -EFAULT;
 		break;
 	default:
 		retval = -EINVAL;
@@ -674,10 +703,14 @@ static bool touch_register_panel_event_notifier(
 	if (IS_ERR(panel))
 		return false;
 
-	*cookie = panel_event_notifier_register(
-		tag, client, panel, touch_panel_event_callback, NULL);
-
-	return !IS_ERR(*cookie);
+	{
+		void *c = panel_event_notifier_register(
+			tag, client, panel, touch_panel_event_callback, NULL);
+		if (IS_ERR(c))
+			return false;
+		*cookie = c;
+		return true;
+	}
 }
 
 static void *panel_cookie_primary, *panel_cookie_secondary;
@@ -688,6 +721,8 @@ static void register_panel_handler(struct work_struct *work)
 	bool primary, secondary;
 
 	node = of_find_node_by_name(NULL, "xiaomi-touch");
+	if (!node)
+		return;
 	primary = touch_register_panel_event_notifier(
 		node, "panel-primary", PANEL_EVENT_NOTIFICATION_PRIMARY,
 		PANEL_EVENT_NOTIFIER_CLIENT_XIAOMI_TOUCH_PRIMARY,
@@ -696,6 +731,7 @@ static void register_panel_handler(struct work_struct *work)
 		node, "panel-secondary", PANEL_EVENT_NOTIFICATION_SECONDARY,
 		PANEL_EVENT_NOTIFIER_CLIENT_XIAOMI_TOUCH_SECONDARY,
 		&panel_cookie_secondary);
+	of_node_put(node);
 	if (!primary || !secondary) {
 		pr_info("Failed to register panel event notifier, trying again in 5 seconds!\n");
 		queue_delayed_work(register_panel_wq, &register_panel_work,
@@ -719,7 +755,8 @@ static int __init xiaomi_touch_init(void)
 
 	oneshot_sensor_enable_wq =
 		create_singlethread_workqueue("oneshot_sensor_enable_wq");
-	if (IS_ERR(oneshot_sensor_enable_wq)) {
+	if (!oneshot_sensor_enable_wq) {
+		ret = -ENOMEM;
 		pr_err("failed to create workqueue for oneshot sensor enabling\n");
 		goto create_oneshot_workqueue_err;
 	}
@@ -734,6 +771,7 @@ static int __init xiaomi_touch_init(void)
 
 	touch_class = class_create("touch");
 	if (IS_ERR(touch_class)) {
+		ret = PTR_ERR(touch_class);
 		pr_err("failed to create class\n");
 		goto class_create_err;
 	}
@@ -742,13 +780,15 @@ static int __init xiaomi_touch_init(void)
 		device_create_with_groups(touch_class, NULL, MKDEV(0, 0), NULL,
 					  touch_attr_groups, "touch_dev");
 	if (IS_ERR(touch_dev)) {
+		ret = PTR_ERR(touch_dev);
 		pr_err("failed to create device with sysfs group\n");
 		goto device_create_err;
 	}
 
 	register_panel_wq =
 		create_singlethread_workqueue("touch_register_panel_wq");
-	if (IS_ERR(register_panel_wq)) {
+	if (!register_panel_wq) {
+		ret = -ENOMEM;
 		pr_err("failed to create workqueue for panel work\n");
 		goto create_workqueue_err;
 	}
@@ -773,10 +813,14 @@ static void __exit xiaomi_touch_exit(void)
 {
 	cancel_delayed_work_sync(&register_panel_work);
 	destroy_workqueue(register_panel_wq);
-	if (!IS_ERR(panel_cookie_primary))
+	if (!IS_ERR_OR_NULL(panel_cookie_primary)) {
 		panel_event_notifier_unregister(panel_cookie_primary);
-	if (!IS_ERR(panel_cookie_secondary))
+		panel_cookie_primary = NULL;
+	}
+	if (!IS_ERR_OR_NULL(panel_cookie_secondary)) {
 		panel_event_notifier_unregister(panel_cookie_secondary);
+		panel_cookie_secondary = NULL;
+	}
 	device_unregister(touch_dev);
 	class_destroy(touch_class);
 	misc_deregister(&misc_dev);

@@ -2,6 +2,7 @@
 trace() { :; }
 apply_interactive_policy() {
     [ "$(getprop sys.boot_completed)" = 1 ] || return 0
+    echo 4096 > /sys/fs/selinux/avc/cache_threshold 2>/dev/null
 
     # 1. Keep Qualcomm LPM deep idle (C4 + Cluster D0/D1 rail-pc) & 300 MHz Silver floor
     echo 0 > /sys/devices/system/cpu/qcom_lpm/parameters/sleep_disabled 2>/dev/null
@@ -13,12 +14,12 @@ apply_interactive_policy() {
     echo 0 > /sys/devices/system/cpu/cpu4/core_ctl/enable 2>/dev/null
     echo 0 > /sys/devices/system/cpu/cpu7/core_ctl/enable 2>/dev/null
 
-    # 3. Crisp WALT migration, 220ms hand-gesture input boost & anti-drop cpufreq governor
-    echo "1440000 0 0 0 2112000 0 0 2246400" > /proc/sys/walt/input_boost/input_boost_freq 2>/dev/null
-    echo 500 > /proc/sys/walt/input_boost/input_boost_ms 2>/dev/null
+    # 3. Balanced WALT migration, 140ms OPP-aligned input boost & smooth cpufreq governor (s222)
+    echo "1324800 0 0 0 1555200 0 0 1536000" > /proc/sys/walt/input_boost/input_boost_freq 2>/dev/null
+    echo 140 > /proc/sys/walt/input_boost/input_boost_ms 2>/dev/null
     echo 1 > /proc/sys/walt/input_boost/sched_boost_on_input 2>/dev/null
-    echo "35 55" > /proc/sys/walt/sched_upmigrate 2>/dev/null
-    echo "20 35" > /proc/sys/walt/sched_downmigrate 2>/dev/null
+    echo "65 80" > /proc/sys/walt/sched_upmigrate 2>/dev/null
+    echo "45 60" > /proc/sys/walt/sched_downmigrate 2>/dev/null
     echo 45 > /proc/sys/walt/sched_group_downmigrate 2>/dev/null
     echo 65 > /proc/sys/walt/sched_group_upmigrate 2>/dev/null
     echo 40 > /proc/sys/walt/sched_min_task_util_for_boost 2>/dev/null
@@ -27,16 +28,16 @@ apply_interactive_policy() {
     # s208: WALT cpufreq 20ms frame-to-frame hold & RTG UI/RenderThread boost
     echo 20000 > /sys/devices/system/cpu/cpufreq/policy0/walt/down_rate_limit_us 2>/dev/null
     echo 80 > /sys/devices/system/cpu/cpufreq/policy0/walt/hispeed_load 2>/dev/null
-    echo 1440000 > /sys/devices/system/cpu/cpufreq/policy0/walt/hispeed_freq 2>/dev/null
+    echo 1228800 > /sys/devices/system/cpu/cpufreq/policy0/walt/hispeed_freq 2>/dev/null
     echo 1228800 > /sys/devices/system/cpu/cpufreq/policy0/walt/rtg_boost_freq 2>/dev/null
-    echo 40000 > /sys/devices/system/cpu/cpufreq/policy4/walt/down_rate_limit_us 2>/dev/null
-    echo 75 > /sys/devices/system/cpu/cpufreq/policy4/walt/hispeed_load 2>/dev/null
-    echo 2112000 > /sys/devices/system/cpu/cpufreq/policy4/walt/hispeed_freq 2>/dev/null
-    echo 1651200 > /sys/devices/system/cpu/cpufreq/policy4/walt/rtg_boost_freq 2>/dev/null
-    echo 40000 > /sys/devices/system/cpu/cpufreq/policy7/walt/down_rate_limit_us 2>/dev/null
-    echo 75 > /sys/devices/system/cpu/cpufreq/policy7/walt/hispeed_load 2>/dev/null
-    echo 2246400 > /sys/devices/system/cpu/cpufreq/policy7/walt/hispeed_freq 2>/dev/null
-    echo 1651200 > /sys/devices/system/cpu/cpufreq/policy7/walt/rtg_boost_freq 2>/dev/null
+    echo 20000 > /sys/devices/system/cpu/cpufreq/policy4/walt/down_rate_limit_us 2>/dev/null
+    echo 80 > /sys/devices/system/cpu/cpufreq/policy4/walt/hispeed_load 2>/dev/null
+    echo 1555200 > /sys/devices/system/cpu/cpufreq/policy4/walt/hispeed_freq 2>/dev/null
+    echo 1324800 > /sys/devices/system/cpu/cpufreq/policy4/walt/rtg_boost_freq 2>/dev/null
+    echo 20000 > /sys/devices/system/cpu/cpufreq/policy7/walt/down_rate_limit_us 2>/dev/null
+    echo 85 > /sys/devices/system/cpu/cpufreq/policy7/walt/hispeed_load 2>/dev/null
+    echo 1536000 > /sys/devices/system/cpu/cpufreq/policy7/walt/hispeed_freq 2>/dev/null
+    echo 1286400 > /sys/devices/system/cpu/cpufreq/policy7/walt/rtg_boost_freq 2>/dev/null
 
     # 4. Cpuset & cpuctl hierarchy (s208: un-starve /foreground for system_server, SystemUI, oplus.gesture)
     echo 0-3 > /dev/cpuset/background/cpus 2>/dev/null
@@ -55,22 +56,22 @@ apply_interactive_policy() {
     echo 256 > /dev/cpuctl/background/cpu.shares 2>/dev/null
     echo 256 > /dev/cpuctl/dex2oat/cpu.shares 2>/dev/null
 
-    echo 45 > /dev/cpuctl/display/cpu.uclamp.min 2>/dev/null
+    echo 25 > /dev/cpuctl/display/cpu.uclamp.min 2>/dev/null
     echo 1 > /dev/cpuctl/display/cpu.uclamp.latency_sensitive 2>/dev/null
-    echo 40 > /dev/cpuctl/systemui/cpu.uclamp.min 2>/dev/null
+    echo 20 > /dev/cpuctl/systemui/cpu.uclamp.min 2>/dev/null
     echo 1 > /dev/cpuctl/systemui/cpu.uclamp.latency_sensitive 2>/dev/null
-    echo 25 > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null
+    echo 5 > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null
     echo 1 > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null
-    echo 23 > /dev/cpuctl/foreground/cpu.uclamp.min 2>/dev/null
+    echo 0 > /dev/cpuctl/foreground/cpu.uclamp.min 2>/dev/null
     echo 1 > /dev/cpuctl/foreground/cpu.uclamp.latency_sensitive 2>/dev/null
     echo 40 > /dev/cpuctl/system-background/cpu.uclamp.max 2>/dev/null
     echo 20 > /dev/cpuctl/background/cpu.uclamp.max 2>/dev/null
     echo 35 > /dev/cpuctl/dex2oat/cpu.uclamp.max 2>/dev/null
 
-    # 5. Adreno 730 anti-220MHz-domino (645 MHz wakeup + mod_percent=300 + 64ms fast SLUMBER, 220 MHz idle floor)
+    # 5. Adreno 730 anti-220MHz-domino (645 MHz wakeup + mod_percent=180 + 64ms fast SLUMBER, 220 MHz idle floor)
     echo -10 > /sys/class/kgsl/kgsl-3d0/wake_nice 2>/dev/null
-    echo 400 > /sys/class/kgsl/kgsl-3d0/devfreq/mod_percent 2>/dev/null
-    echo 3 > /sys/class/kgsl/kgsl-3d0/default_pwrlevel 2>/dev/null
+    echo 180 > /sys/class/kgsl/kgsl-3d0/devfreq/mod_percent 2>/dev/null
+    echo 6 > /sys/class/kgsl/kgsl-3d0/default_pwrlevel 2>/dev/null
     echo 12 > /sys/class/kgsl/kgsl-3d0/min_pwrlevel 2>/dev/null
     echo 64 > /sys/class/kgsl/kgsl-3d0/idle_timer 2>/dev/null
     echo 0 > /sys/class/kgsl/kgsl-3d0/bus_split 2>/dev/null
@@ -87,10 +88,11 @@ apply_interactive_policy() {
         echo 1066000 > "$llccbw/max_freq" 2>/dev/null
         echo 1 > "$llccbw/use_sched_boost" 2>/dev/null
     done
-    echo 2092000 > /sys/devices/system/cpu/bus_dcvs/DDR/boost_freq 2>/dev/null
-    echo 806000 > /sys/devices/system/cpu/bus_dcvs/LLCC/boost_freq 2>/dev/null
-    echo 1267200 > /sys/devices/system/cpu/bus_dcvs/L3/boost_freq 2>/dev/null
-    echo 20 > /sys/class/devfreq/1d84000.ufshc/polling_interval 2>/dev/null
+    echo 0 > /sys/devices/system/cpu/bus_dcvs/DDR/boost_freq 2>/dev/null
+    echo 0 > /sys/devices/system/cpu/bus_dcvs/LLCC/boost_freq 2>/dev/null
+    echo 0 > /sys/devices/system/cpu/bus_dcvs/L3/boost_freq 2>/dev/null
+    # s223: Align UFS devfreq polling_interval to QCOM 60ms (eliminates 27s clock/QoS/H8 churn)
+    echo 60 > /sys/class/devfreq/1d84000.ufshc/polling_interval 2>/dev/null
 
     # 6. MGLRU + 12GB anti-allocstall VM runway (~330MB kswapd cushion, swappiness=60) + UFS mq-deadline
     echo y > /sys/kernel/mm/lru_gen/enabled 2>/dev/null
@@ -98,13 +100,9 @@ apply_interactive_policy() {
     echo 150 > /proc/sys/vm/watermark_scale_factor 2>/dev/null
     echo 49152 > /proc/sys/vm/min_free_kbytes 2>/dev/null
     echo 50 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null
-    echo 60 > /proc/sys/vm/swappiness 2>/dev/null
     for mf in /dev/memcg/memory.swappiness /dev/memcg/apps/memory.swappiness /dev/memcg/system/memory.swappiness; do
         [ -w "$mf" ] && echo 60 > "$mf" 2>/dev/null
     done
-    setprop log.tag.OplusAudioxEffect_AIDL W
-    setprop log.tag.SurfaceFlinger W
-    setprop log.tag.bt_device_interop W
     echo 0 > /proc/sys/vm/page-cluster 2>/dev/null
     echo 5 > /proc/sys/vm/dirty_background_ratio 2>/dev/null
     echo 20 > /proc/sys/vm/dirty_ratio 2>/dev/null
@@ -218,9 +216,8 @@ pin_once
 if [ "${1:-}" = "watch" ]; then
     sleep 5
     pin_once
-    sed -i 's/target_swappiness=100/target_swappiness=60/g' /metadata/liuqin-ram-expansion.sh 2>/dev/null
-    /system/bin/sh /metadata/liuqin-ram-expansion.sh 2>/dev/null
-    echo 60 > /proc/sys/vm/swappiness 2>/dev/null
+    # s221/s223: Run one-shot appops/pm/device_config policy once (instead of 10x inside pin_once)
+    appops set com.oplus.ovoicemanager.wakeup RECORD_AUDIO_HOTWORD deny 2>/dev/null
     # s208: Restore sane max_cached_processes=32 (prevents 12GB RAM exhaustion during rapid app switching)
     device_config put activity_manager max_cached_processes 32 2>/dev/null
     settings put global activity_manager_constants max_cached_processes=32 2>/dev/null
@@ -237,8 +234,4 @@ if [ "${1:-}" = "watch" ]; then
         sleep "$delay"
         pin_once
     done
-    pm grant james.dsp android.permission.DUMP >/dev/null 2>&1
-    sed -i 's/target_swappiness=100/target_swappiness=60/g' /metadata/liuqin-ram-expansion.sh 2>/dev/null
-    /system/bin/sh /metadata/liuqin-ram-expansion.sh 2>/dev/null
-    echo 60 > /proc/sys/vm/swappiness 2>/dev/null
 fi
