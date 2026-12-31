@@ -135,7 +135,12 @@ mount_persistent_vold_metadata() {
         $b mkdir -p /tmp/real-metadata || return 1
         $b mknod /tmp/real-metadata-block b "$major" "$minor" || return 1
         if ! $b mount -t ext4 -o rw,noatime,nosuid,nodev,discard /tmp/real-metadata-block /tmp/real-metadata 2>/dev/null; then
-            $b mount -t ext4 -o rw,noatime,nosuid,nodev /tmp/real-metadata-block /tmp/real-metadata || return 1
+            if ! $b mount -t ext4 -o rw,noatime,nosuid,nodev /tmp/real-metadata-block /tmp/real-metadata 2>/dev/null; then
+                # LIUQIN-METADATA-FIX: raw metadata (after erase/wipe): write the ext4 template the ramdisk holds, then mount
+                echo '<6>liuqin-metadata: real metadata unformatted; writing metadata.ext4 template' >/dev/kmsg
+                $b dd if=/metadata.ext4 of=/tmp/real-metadata-block bs=4096 2>/dev/null
+                $b mount -t ext4 -o rw,noatime,nosuid,nodev /tmp/real-metadata-block /tmp/real-metadata || return 1
+            fi
         fi
         result=1
         if $b mkdir -m 0700 -p /tmp/real-metadata/vold &&
