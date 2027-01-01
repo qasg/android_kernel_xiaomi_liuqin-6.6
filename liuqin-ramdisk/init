@@ -139,6 +139,7 @@ mount_persistent_vold_metadata() {
                 # LIUQIN-METADATA-FIX: raw metadata (after erase/wipe): write the ext4 template the ramdisk holds, then mount
                 echo '<6>liuqin-metadata: real metadata unformatted; writing metadata.ext4 template' >/dev/kmsg
                 $b dd if=/metadata.ext4 of=/tmp/real-metadata-block bs=4096 2>/dev/null
+                $b sync 2>/dev/null
                 $b mount -t ext4 -o rw,noatime,nosuid,nodev /tmp/real-metadata-block /tmp/real-metadata || return 1
             fi
         fi
@@ -156,6 +157,19 @@ mount_persistent_vold_metadata() {
                $b mkdir -m 0771 -p /metadata/gsi &&
                $b mount -o bind /tmp/real-metadata/gsi /metadata/gsi; then
                 : > /metadata/liuqin-real-gsi-ready
+            fi
+            # s227: Bind-mount real metadata:/opex & :/boot_monitor so OPEX APK list & boot_monitor clear_next_boot persist across reboots
+            if $b mkdir -m 0700 -p /tmp/real-metadata/opex &&
+               $b chown 0:1000 /tmp/real-metadata/opex 2>/dev/null &&
+               $b mkdir -m 0700 -p /metadata/opex &&
+               $b mount -o bind /tmp/real-metadata/opex /metadata/opex; then
+                : > /metadata/liuqin-real-opex-ready
+            fi
+            if $b mkdir -m 0770 -p /tmp/real-metadata/boot_monitor &&
+               $b chown 1000:1000 /tmp/real-metadata/boot_monitor 2>/dev/null &&
+               $b mkdir -m 0770 -p /metadata/boot_monitor &&
+               $b mount -o bind /tmp/real-metadata/boot_monitor /metadata/boot_monitor; then
+                : > /metadata/liuqin-real-bootmon-ready
             fi
             result=0
         fi

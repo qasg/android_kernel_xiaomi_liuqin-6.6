@@ -5192,9 +5192,9 @@ static int dwc3_msm_set_role(struct dwc3_msm *mdwc, enum usb_role role)
 	switch (role) {
 	case USB_ROLE_HOST:
 		cancel_delayed_work(&mdwc->s131_lpm_work);
-		dwc3_msm_s131_exit_soft_lpm(mdwc, true);
 		mdwc->vbus_active = false;
 		mdwc->id_state = DWC3_ID_GROUND;
+		dwc3_msm_s131_exit_soft_lpm(mdwc, true);
 		dbg_log_string("refcnt:%d start host mode\n", mdwc->refcnt_dp_usb);
 		mdwc->refcnt_dp_usb++;
 		break;
@@ -5202,9 +5202,9 @@ static int dwc3_msm_set_role(struct dwc3_msm *mdwc, enum usb_role role)
 	case USB_ROLE_DEVICE: {
 		bool was_lpm;
 		cancel_delayed_work(&mdwc->s131_lpm_work);
-		was_lpm = dwc3_msm_s131_exit_soft_lpm(mdwc, false);
 		mdwc->vbus_active = true;
 		mdwc->id_state = DWC3_ID_FLOAT;
+		was_lpm = dwc3_msm_s131_exit_soft_lpm(mdwc, false);
 		dbg_log_string("refcnt:%d reset refcnt_dp_usb (was_lpm=%d)\n", mdwc->refcnt_dp_usb, was_lpm);
 		mdwc->refcnt_dp_usb = 0;
 		if (was_lpm && mdwc->drd_state == DRD_STATE_PERIPHERAL) {
@@ -6807,7 +6807,9 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 	mdwc->reboot_nb.notifier_call = dwc3_msm_reboot;
 	mdwc->reboot_nb.priority = -10;
 	register_reboot_notifier(&mdwc->reboot_nb);
-	dev_err(dev, "liuqin-s157: dwc3 probe ok (full-LPM + gadget deactivate + no-MMIO dequeue giveback)\n");
+	if (!mdwc->vbus_active && mdwc->id_state != DWC3_ID_GROUND)
+		mod_delayed_work(mdwc->sm_usb_wq, &mdwc->s131_lpm_work, msecs_to_jiffies(25000));
+	dev_err(dev, "liuqin-s237: dwc3 probe ok (USB3 Gen1 + full-LPM + boot-unplugged LPM)\n");
 	return 0;
 
 put_dwc3:
@@ -7316,6 +7318,8 @@ static bool dwc3_msm_s131_exit_soft_lpm(struct dwc3_msm *mdwc, bool for_host)
 		clk_prepare_enable(dwc->susp_clk);
 		mdwc->s143_dwc_clks_disabled = false;
 	}
+	if (dwc3_msm_get_max_speed(mdwc) >= USB_SPEED_SUPER)
+		dwc3_set_ssphy_orientation_flag(mdwc);
 	usb_phy_set_suspend(mdwc->ss_phy, 0);
 	usb_phy_set_suspend(mdwc->hs_phy, 0);
 	if (for_host)
